@@ -7,6 +7,7 @@
 #include "algorism.h"
 #include "arm_ik.h"
 #include "arm_kinematics.h"
+#include "position_tran.h"
 
 _Static_assert(ARM_TEST_CH4_RELEASE_THRESHOLD < ARM_TEST_CH4_SWITCH_THRESHOLD,
                "ARM_TEST CH4 release threshold must be below its switch threshold");
@@ -55,7 +56,7 @@ static float Arm_AddGravity(Arm_t *arm, uint8_t joint, float pid_output)
  * 观测角在限位内时目标就等于观测角；不在限位内时截到最近边界 */
 void Arm_AlignJointTarget(Arm_t *arm)
 {
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
@@ -70,7 +71,7 @@ void Arm_AlignJointTarget(Arm_t *arm)
 
 void Arm_AlignHostTarget(Arm_t *arm)
 {
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
@@ -88,7 +89,7 @@ void Arm_AlignHostTarget(Arm_t *arm)
 
 void Arm_TrackJointTarget(Arm_t *arm)
 {
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         arm->joint_ctrl[i].target_deg = arm->observer.joint_deg[i];
     }
@@ -99,7 +100,7 @@ static void Arm_UpdateTestTarget(Arm_t *arm)
     ArmTest_t *test = &arm->test;
     const int16_t ch1 = test->ch1;
 
-    if (test->selected_joint >= ARM_JOINT_COUNT)
+    if (test->selected_joint >= arm->config.param.joint_count)
     {
         test->selected_joint = 0U;
     }
@@ -110,7 +111,7 @@ static void Arm_UpdateTestTarget(Arm_t *arm)
     {
         if (test->ch4_switch_armed != 0U)
         {
-            test->selected_joint = (uint8_t)((test->selected_joint + 1U) % ARM_JOINT_COUNT);
+            test->selected_joint = (uint8_t)((test->selected_joint + 1U) % arm->config.param.joint_count);
             test->ch4_switch_armed = 0U;
         }
     }
@@ -169,37 +170,25 @@ static float Arm_RcAxis(int16_t channel)
     return 0.0f;
 }
 
-static float Arm_Wrap180Deg(float angle_deg)
-{
-    float wrapped = fmodf(angle_deg + 180.0f, 360.0f);
-
-    if (wrapped < 0.0f)
-    {
-        wrapped += 360.0f;
-    }
-    return wrapped - 180.0f;
-}
-
 static void Arm_BuildRcIkPose(const Arm_t *arm, float target[4][4])
 {
     const ArmIkRc_t *rc = &arm->ik_rc;
-    const float roll = rc->target_euler_deg[0] * MOTOR_DEG_TO_RAD;
-    const float pitch = rc->target_euler_deg[1] * MOTOR_DEG_TO_RAD;
-    const float yaw = rc->target_euler_deg[2] * MOTOR_DEG_TO_RAD;
-    const float cr = cosf(roll), sr = sinf(roll);
-    const float cp = cosf(pitch), sp = sinf(pitch);
-    const float cy = cosf(yaw), sy = sinf(yaw);
+    float euler[3];
+    float rotation[3][3];
+
+    euler[EULER_ROLL] = rc->target_euler_deg[0] * MOTOR_DEG_TO_RAD;
+    euler[EULER_PITCH] = rc->target_euler_deg[1] * MOTOR_DEG_TO_RAD;
+    euler[EULER_YAW] = rc->target_euler_deg[2] * MOTOR_DEG_TO_RAD;
+    Euler_ToMatrix(euler, rotation);
 
     memset(target, 0, sizeof(float) * 16U);
-    target[0][0] = cy * cp;
-    target[0][1] = cy * sp * sr - sy * cr;
-    target[0][2] = cy * sp * cr + sy * sr;
-    target[1][0] = sy * cp;
-    target[1][1] = sy * sp * sr + cy * cr;
-    target[1][2] = sy * sp * cr - cy * sr;
-    target[2][0] = -sp;
-    target[2][1] = cp * sr;
-    target[2][2] = cp * cr;
+    for (unsigned int i = 0U; i < 3U; ++i)
+    {
+        for (unsigned int j = 0U; j < 3U; ++j)
+        {
+            target[i][j] = rotation[i][j];
+        }
+    }
     target[3][3] = 1.0f;
     target[0][3] = rc->target_position_m[0];
     target[1][3] = rc->target_position_m[1];
@@ -234,7 +223,7 @@ static void Arm_UpdateRcIkTarget(Arm_t *arm)
     else
     {
         rc->target_euler_deg[0] =
-            Arm_Wrap180Deg(rc->target_euler_deg[0] +
+            Angle_WrapDeg180(rc->target_euler_deg[0] +
                            Arm_RcAxis(rc->ch0) * ARM_IK_RC_ROT_STEP_DEG);
         rc->target_euler_deg[1] += Arm_RcAxis(rc->ch3) * ARM_IK_RC_ROT_STEP_DEG;
         if (rc->target_euler_deg[1] > ARM_IK_RC_PITCH_LIMIT_DEG)
@@ -246,7 +235,7 @@ static void Arm_UpdateRcIkTarget(Arm_t *arm)
             rc->target_euler_deg[1] = -ARM_IK_RC_PITCH_LIMIT_DEG;
         }
         rc->target_euler_deg[2] =
-            Arm_Wrap180Deg(rc->target_euler_deg[2] +
+            Angle_WrapDeg180(rc->target_euler_deg[2] +
                            Arm_RcAxis(rc->ch2) * ARM_IK_RC_ROT_STEP_DEG);
     }
 
@@ -292,7 +281,7 @@ void Arm_UpdateTarget(Arm_t *arm)
             Arm_AlignJointTarget(arm);
             arm->host.ctrl_align_pending = 0U;
         }
-        for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+        for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
         {
             ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
@@ -309,7 +298,7 @@ void Arm_UpdateTarget(Arm_t *arm)
             arm->host.host_align_pending = 0U;
             arm->host.ctrl_align_pending = 0U;
         }
-        for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+        for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
         {
             ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
@@ -326,7 +315,7 @@ void Arm_UpdateTarget(Arm_t *arm)
             break;
         }
         Arm_UpdateRcIkTarget(arm);
-        for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+        for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
         {
             ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
@@ -345,7 +334,7 @@ void Arm_UpdateTarget(Arm_t *arm)
             break;
         }
         Arm_UpdateTestTarget(arm);
-        for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+        for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
         {
             ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
@@ -364,7 +353,7 @@ void Arm_UpdateTarget(Arm_t *arm)
 /* 统一关节角度环：内部按状态选择闭环关节，不再区分普通控制和 HOST 控制
  *   ENABLE：力矩轴 PID + 重力前馈，位置轴直接使用关节目标
  *   HOST：闭环力矩轴 PID + 重力前馈；开环轴只保留重力前馈
- *   IK：7 轴全部闭环，目标由数值 IK 按 TCP 六维输入推进
+ *   IK：全部关节闭环，目标由数值 IK 按 TCP 六维输入推进
  *   TEST：仅由 CH1 修改当前选中关节目标，各轴按自身控制模式执行
  *   其他：发零指令
  * 目标与限位已由 Arm_UpdateTarget 准备，这里不重复更新目标
@@ -378,7 +367,7 @@ void Arm_JointControl(Arm_t *arm)
         return;
     }
 
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
         Motor_t *motor = arm->config.motor.joint[i];
@@ -462,7 +451,7 @@ static void Arm_WriteJointCommand(const Arm_t *arm, uint8_t joint, bool active)
 
 void Arm_SendZeroCommand(Arm_t *arm)
 {
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         Motor_t *motor = arm->config.motor.joint[i];
         if (motor->motorcmd.control_mode == MODE_POSITION)
@@ -487,7 +476,7 @@ void Arm_SendZeroCommand(Arm_t *arm)
 void Arm_SendJointCommand(Arm_t *arm)
 {
     /* 先写完所有关节再统一发送：同一 RM 电机组的关节共用一帧，边走边发会带出旧值 */
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         const bool active =
             arm->state == ARM_ENABLE || arm->state == ARM_IK ||
@@ -497,7 +486,7 @@ void Arm_SendJointCommand(Arm_t *arm)
 
         Arm_WriteJointCommand(arm, i, active);
     }
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         Motor_t *motor = arm->config.motor.joint[i];
 
@@ -510,7 +499,7 @@ void Arm_SendJointCommand(Arm_t *arm)
 
 void Arm_SendEnableCommand(Arm_t *arm)
 {
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         Motor_t *motor = arm->config.motor.joint[i];
 
@@ -523,7 +512,7 @@ void Arm_SendEnableCommand(Arm_t *arm)
 
 void Arm_SendDisableCommand(Arm_t *arm)
 {
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         Motor_t *motor = arm->config.motor.joint[i];
 

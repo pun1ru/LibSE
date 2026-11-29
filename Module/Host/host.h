@@ -34,8 +34,10 @@
 
 #define HOST_JOINT_RECORD_SIZE      28U
 #define HOST_JOINT_STATE_HEAD_SIZE  12U
-#define HOST_JOINT_STATE_SIZE       (HOST_JOINT_STATE_HEAD_SIZE + ARM_JOINT_COUNT * HOST_JOINT_RECORD_SIZE)
-#define HOST_JOINT_STATE_FRAME_SIZE (HOST_FRAME_OVERHEAD + HOST_JOINT_STATE_SIZE)
+/* 关节数是运行期的（Arm_t 的 joint_count）：缓冲区按上限 ARM_MAX_JOINTS 开，实际发送长度按 SIZE_OF(n) */
+#define HOST_JOINT_STATE_SIZE_OF(n) (HOST_JOINT_STATE_HEAD_SIZE + (uint32_t)(n) * HOST_JOINT_RECORD_SIZE)
+#define HOST_JOINT_STATE_MAX_SIZE   HOST_JOINT_STATE_SIZE_OF(ARM_MAX_JOINTS)
+#define HOST_JOINT_STATE_FRAME_MAX_SIZE (HOST_FRAME_OVERHEAD + HOST_JOINT_STATE_MAX_SIZE)
 #define HOST_ARM_POSTURE_SIZE       72U
 
 #define HOST_ACK_SIZE               8U
@@ -140,7 +142,7 @@ typedef struct {
     HostRequest_t requests[HOST_RX_QUEUE_SIZE];
     HostResponse_t responses[HOST_TX_QUEUE_SIZE];
     HostReplyCache_t replies[HOST_REPLY_CACHE_SIZE];
-    uint8_t joint_payload[HOST_JOINT_STATE_SIZE];
+    uint8_t joint_payload[HOST_JOINT_STATE_MAX_SIZE];
     uint8_t posture_pending;
     uint8_t posture_payload[HOST_ARM_POSTURE_SIZE];
     uint8_t frame[HOST_FRAME_MAX_SIZE];

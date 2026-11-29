@@ -97,6 +97,18 @@ static inline void Euler_ToMatrix(const float euler[3], float R[3][3])
     R[2][1] = cp * sr;
     R[2][2] = cp * cr;
 }
+/* 角度（deg）环绕到 [-180, 180) */
+static inline float Angle_WrapDeg180(float angle_deg)
+{
+    float wrapped = fmodf(angle_deg + 180.0f, 360.0f);
+
+    if (wrapped < 0.0f)
+    {
+        wrapped += 360.0f;
+    }
+    return wrapped - 180.0f;
+}
+
 /* 欧拉角 -> 四元数 */
 static inline void Euler_ToQuat(const float euler[3], float q[4])
 {
@@ -199,7 +211,7 @@ static inline void Vec3_Cross(const float a[3], const float b[3], float out[3])
  * 最后一行恒为 [0 0 0 1]，乘法与求逆只算 3x4 的上半部分，最后一行直接赋常数
  * out 不能与输入别名 */
 #define TRANS4_POS_COL  3U
-
+//生成单位矩阵
 static inline void Trans4_Identity(float T[4][4])
 {
     for (unsigned int i = 0U; i < 4U; ++i)

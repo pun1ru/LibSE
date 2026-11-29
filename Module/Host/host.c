@@ -4,7 +4,7 @@
 
 #include "bsp_dwt.h"
 #include "arm_kinematics.h"
-#include "ik_analytic.h"
+#include "ik_srs7.h"
 
 #define HOST_CRC8_POLY              0x07U
 #define HOST_CRC8_INIT              0x00U
@@ -80,6 +80,8 @@
 #define HOST_POSTURE_FLAG_VALID          0x01U
 #define HOST_POSTURE_FLAG_IK_ACTIVE      0x08U
 #define HOST_POSTURE_FLAG_NUMERIC_IK     0x80U
+
+_Static_assert(HOST_JOINT_STATE_MAX_SIZE <= HOST_FRAME_MAX_PAYLOAD, "JOINT_STATE 最大负载超过一帧");
 
 #define HOST_ACK_RESULT_OK                 0U
 #define HOST_ACK_RESULT_BAD_PARAM          3U
@@ -268,13 +270,13 @@ static void Host_PackJointState(Host_t *host, uint8_t *payload)
 
     Host_PutU32(payload + HOST_HEAD_OFFSET_TIME, (uint32_t)DWT_GetTimeline_us());
     payload[HOST_HEAD_OFFSET_ARM_STATE] = (uint8_t)arm->state;
-    payload[HOST_HEAD_OFFSET_COUNT] = ARM_JOINT_COUNT;
+    payload[HOST_HEAD_OFFSET_COUNT] = arm->config.param.joint_count;
     payload[HOST_HEAD_OFFSET_REC_SIZE] = HOST_JOINT_RECORD_SIZE;
     payload[HOST_HEAD_OFFSET_RESERVED] = 0U;
     Host_PutU16(payload + HOST_HEAD_OFFSET_FLAGS, flags);
     Host_PutU16(payload + HOST_HEAD_OFFSET_CMD_AGE, age);
 
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         Host_PackJointRecord(arm, i, payload + HOST_JOINT_STATE_HEAD_SIZE + i * HOST_JOINT_RECORD_SIZE);
     }
@@ -283,22 +285,23 @@ static void Host_PackJointState(Host_t *host, uint8_t *payload)
 static void Host_PackArmPosture(Host_t *host, uint8_t *payload)
 {
     const Arm_t *arm = host->arm;
-    IkAnalyticBranch_t branch;
-    IkAnalyticSrsParam_t srs;
+    IkSrs7Branch_t branch;
+    IkSrs7Param_t srs;
     float psi_deg = 0.0f;
     float target_pos[3] = {0.0f, 0.0f, 0.0f};
     float target_euler[3] = {0.0f, 0.0f, 0.0f};
     uint8_t flags = 0U;
-    bool branch_valid = IkAnalytic_ComputeBranch(arm->config.param.dh, arm->observer.joint_deg,
+    bool branch_valid = arm->ik_topology == IK_TOPO_SRS7 &&   /* 臂角和分支只有 SRS7 构型才有 */
+                        IkSrs7_ComputeBranch(arm->config.param.dh, arm->observer.joint_deg,
                                                  &branch);
-    bool psi_valid = branch_valid && IkAnalytic_MakeSrsParam(arm->config.param.dh, &srs) &&
-                     IkAnalytic_ComputeArmAngle(arm->config.param.dh, &srs,
+    bool psi_valid = branch_valid && IkSrs7_MakeSrsParam(arm->config.param.dh, &srs) &&
+                     IkSrs7_ComputeArmAngle(arm->config.param.dh, &srs,
                                                 arm->observer.joint_deg, &psi_deg);
     bool target_valid = Arm_GetIkTargetTcpPose(arm, target_pos, target_euler);
 
     memset(payload, 0, HOST_ARM_POSTURE_SIZE);
     payload[HOST_POSTURE_OFFSET_BRANCH] =
-        branch_valid ? IkAnalytic_BranchIndex(&branch) : 0xFFU;
+        branch_valid ? IkSrs7_BranchIndex(&branch) : 0xFFU;
     if (psi_valid)
     {
         flags |= HOST_POSTURE_FLAG_VALID;
@@ -554,7 +557,8 @@ static void Host_MakeAck(Host_t *host, const HostRequest_t *request, uint8_t res
     Host_QueueReply(host, request, HOST_MSG_ACK, payload, HOST_ACK_SIZE);
 }
 
-static bool Host_ParamInfo(uint16_t param_id, uint8_t *type, uint8_t *count, uint8_t *access)
+static bool Host_ParamInfo(uint8_t joint_count, uint16_t param_id, uint8_t *type, uint8_t *count,
+                           uint8_t *access)
 {
     *access = 1U;
     switch (param_id)
@@ -568,11 +572,11 @@ static bool Host_ParamInfo(uint16_t param_id, uint8_t *type, uint8_t *count, uin
         return true;
     case HOST_PARAM_ZERO_POINT:
         *type = HOST_PARAM_TYPE_U16;
-        *count = ARM_JOINT_COUNT;
+        *count = joint_count;
         return true;
     case HOST_PARAM_DIRECTION:
         *type = HOST_PARAM_TYPE_I8;
-        *count = ARM_JOINT_COUNT;
+        *count = joint_count;
         return true;
     case HOST_PARAM_LIMIT_MIN:
     case HOST_PARAM_LIMIT_MAX:
@@ -584,11 +588,11 @@ static bool Host_ParamInfo(uint16_t param_id, uint8_t *type, uint8_t *count, uin
     case HOST_PARAM_GAIN_OUTPUT_MAX:
     case HOST_PARAM_HOST_TORQUE_LIMIT:
         *type = HOST_PARAM_TYPE_F32;
-        *count = ARM_JOINT_COUNT;
+        *count = joint_count;
         return true;
     case HOST_PARAM_DH:
         *type = HOST_PARAM_TYPE_F32;
-        *count = ARM_JOINT_COUNT * 4U;
+        *count = (uint8_t)(joint_count * 4U);
         return true;
     default:
         *type = 0U;
@@ -706,7 +710,7 @@ static void Host_ProcessParamRead(Host_t *host, const HostRequest_t *request)
     {
         param_id = Host_GetU16(request->payload);
         index = request->payload[2];
-        if (Host_ParamInfo(param_id, &type, &count, &access) && index < count)
+        if (Host_ParamInfo(host->arm->config.param.joint_count, param_id, &type, &count, &access) && index < count)
         {
             if (Host_ParamValue(host, param_id, index, &type, value))
             {
@@ -762,7 +766,7 @@ static void Host_ProcessSetTarget(Host_t *host, const HostRequest_t *request)
         const uint8_t flags = request->payload[2];
         const bool multi_turn = (flags & HOST_TARGET_FLAG_MULTI_TURN) != 0U;
 
-        if (joint < ARM_JOINT_COUNT &&
+        if (joint < host->arm->config.param.joint_count &&
             (flags & (uint8_t)~HOST_TARGET_FLAG_MULTI_TURN) == 0U && request->payload[3] == 0U)
         {
             accepted = Arm_SetHostTarget(host->arm, joint, target_deg,
@@ -808,7 +812,7 @@ static void Host_ProcessRequest(Host_t *host, const HostRequest_t *request)
         break;
     case HOST_MSG_DEVICE_INFO_REQ:
         payload[0] = HOST_FRAME_VERSION;
-        payload[1] = ARM_JOINT_COUNT;
+        payload[1] = host->arm->config.param.joint_count;
         payload[2] = HOST_JOINT_RECORD_SIZE;
         payload[3] = (uint8_t)host->arm->config.state.role;
         Host_PutU16(payload + 4U, HOST_FRAME_MAX_SIZE);
@@ -907,7 +911,8 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart)
     host->divider_count = 0U;
 
     Host_PackJointState(host, host->joint_payload);
-    length = Host_PackPayloadFrame(host, HOST_MSG_JOINT_STATE, host->joint_payload, HOST_JOINT_STATE_SIZE);
+    length = Host_PackPayloadFrame(host, HOST_MSG_JOINT_STATE, host->joint_payload,
+                                   (uint16_t)HOST_JOINT_STATE_SIZE_OF(host->arm->config.param.joint_count));
     if (UART_TransmitDMAEx(uart, host->frame, length) != HAL_OK)
     {
         host->drop_count++;

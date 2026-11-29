@@ -9,16 +9,20 @@
 #include "arm_dynamics.h"
 #include "dh.h"
 #include "ik_analytic.h"
+#include "ik_srs7.h"
+#include "kin_config.h"
 #include "ik_numeric.h"
 #include "pid.h"
 
-/* 七轴臂模块，对象是 J0 ~ J6 七个关节电机，角度统一 deg，位置统一 m
+/* 六/七轴臂模块，对象是 J0 ~ J(n-1) 共 n 个关节电机（n = ArmParam_t.joint_count，6 或 7），角度统一 deg，位置统一 m
  * 每个控制周期调用 Arm_Run，内部依次：观测 -> 控制 -> 通信
  * 电机在 App 层的 motor_init 里创建，反馈帧在 Arm_Init 里绑到各自的 CAN 实例
  * 模块只定义类型和算法，DH 表、零点、角色这些具体值全部由 System 层的 module_init 在配置里给出
  * 主从角色在初始化前由配置定下，之后不再修改；IK/TEST 为两种角色都可用的遥控测试状态。
  */
-#define ARM_JOINT_COUNT   7U
+/* 关节数不再写死：数组一律按上限 ARM_MAX_JOINTS 开，实际关节数在 ArmParam_t.joint_count 里给出，循环按它走 */
+#define ARM_MAX_JOINTS    KIN_MAX_JOINTS    /* 7 */
+#define ARM_MIN_JOINTS    KIN_MIN_JOINTS    /* 6 */
 #define ARM_VECTOR_DIM    3U    /* 位置、欧拉角的分量数 */
 
 /* 重力前馈是否叠加到力矩输出的编译开关：
@@ -86,12 +90,12 @@ typedef enum {
 
 /*--------------------------------------外设层--------------------------------------*/
 typedef struct {
-    CanInstance_t *can[ARM_JOINT_COUNT];    /* 第 i 个关节所在的 CAN，模块在初始化里把电机反馈绑上去 */
+    CanInstance_t *can[ARM_MAX_JOINTS];    /* 第 i 个关节所在的 CAN，模块在初始化里把电机反馈绑上去 */
 } ArmPeriph_t;
 
 /*--------------------------------------电机层--------------------------------------*/
 typedef struct {
-    Motor_t *joint[ARM_JOINT_COUNT];        /* 下标即 ArmJoint_t，同一个 RM 电机组的电机不能重复发组指令 */
+    Motor_t *joint[ARM_MAX_JOINTS];        /* 下标即 ArmJoint_t，同一个 RM 电机组的电机不能重复发组指令 */
 } ArmMotor_t;
 
 /*--------------------------------------状态层--------------------------------------*/
@@ -128,19 +132,21 @@ typedef struct {
  * 没填（numeric 全 0）时数值逆解被拒绝，与增益没填时关节不动的约定一致 */
 typedef struct {
     IkNumericParam_t numeric;
-    float weight[ARM_JOINT_COUNT];
+    float weight[ARM_MAX_JOINTS];
 } ArmIkParam_t;
 
-/* DH 表为改进 DH，每个关节一行，第 i 行的 q 对应第 i 个关节，末端坐标系即 {J6}
+/* joint_count 是实际关节数（ARM_MIN_JOINTS..ARM_MAX_JOINTS），Arm_Init 校验；下面所有数组只用前 joint_count 项
+ * DH 表为改进 DH，每个关节一行，第 i 行的 q 对应第 i 个关节，末端坐标系即最后一个关节
  * zero_point 是各关节机械零位对应的电机原始编码器值，Arm_Init 写入电机，覆盖电机初始化时的默认值
  * direction 是关节 +q 方向相对编码器计数方向的符号：+1 表示正向转编码器增大，-1 表示减小
  * 它与 Motor_t.inverse 是两件事：direction 只管观测角的正负，inverse 只管力矩指令的正负 */
 typedef struct {
-    DH_Param_t dh[ARM_JOINT_COUNT];
-    uint16_t zero_point[ARM_JOINT_COUNT];
-    int8_t direction[ARM_JOINT_COUNT];
-    ArmJointLimit_t limit[ARM_JOINT_COUNT];
-    ArmJointGain_t gain[ARM_JOINT_COUNT];
+    uint8_t joint_count;
+    DH_Param_t dh[ARM_MAX_JOINTS];
+    uint16_t zero_point[ARM_MAX_JOINTS];
+    int8_t direction[ARM_MAX_JOINTS];
+    ArmJointLimit_t limit[ARM_MAX_JOINTS];
+    ArmJointGain_t gain[ARM_MAX_JOINTS];
     ArmGravityParam_t gravity;      /* 重力补偿：开关、符号、g、参数表指针，见 arm_dynamics.h */
     ArmIkParam_t ik;                /* 数值逆解 */
 } ArmParam_t;
@@ -154,8 +160,8 @@ typedef struct {
 
 /*--------------------------------------观测--------------------------------------*/
 typedef struct {
-    float joint_deg[ARM_JOINT_COUNT];                   /* 多圈关节角，方向已按 ArmParam_t.direction 折算 */
-    float joint_abs_deg[ARM_JOINT_COUNT];               /* 单圈绝对角，用于把绝对限位映射到当前圈 */
+    float joint_deg[ARM_MAX_JOINTS];                   /* 多圈关节角，方向已按 ArmParam_t.direction 折算 */
+    float joint_abs_deg[ARM_MAX_JOINTS];               /* 单圈绝对角，用于把绝对限位映射到当前圈 */
     float end_to_base[4][4];                            /* DH 末端到基座的齐次变换，仅供底层 IK 换算 */
     float tcp_to_base[4][4];                            /* TCP 到基座的齐次变换：DH 末端沿 z 偏移 -0.045 m */
     float position_m[ARM_VECTOR_DIM];                   /* TCP 在基座系下的位置 [x, y, z] */
@@ -179,8 +185,8 @@ typedef struct {
 /* 重力补偿运行状态，每个 Arm_Run 在正运动学之后刷新
  * model_valid 为 0 时（未使能 / 无参数表 / 关节角含 NaN）torque_model 与 torque_cmd 一律为 0 */
 typedef struct {
-    float torque_model[ARM_JOINT_COUNT];    /* 模型原始输出 dU/dq，N*m，不带符号、不限幅，供观察和对拍 */
-    float torque_cmd[ARM_JOINT_COUNT];      /* sign 之后的重力前馈，不做单轴预限幅；与 PID 相加后统一受 total_output_max 限制 */
+    float torque_model[ARM_MAX_JOINTS];    /* 模型原始输出 dU/dq，N*m，不带符号、不限幅，供观察和对拍 */
+    float torque_cmd[ARM_MAX_JOINTS];      /* sign 之后的重力前馈，不做单轴预限幅；与 PID 相加后统一受 total_output_max 限制 */
     uint8_t model_valid;
     uint8_t output_active;                  /* 本周期是否真的把 torque_cmd 加进了输出，0 = 只计算没输出 */
 } ArmGravityState_t;
@@ -197,9 +203,9 @@ typedef struct {
     float pos_err_m;                /* 上一步的位置误差 */
     float rot_err_deg;              /* 上一步的姿态误差 */
     float target[4][4];             /* 末端目标位姿，基座系 */
-    float weight[ARM_JOINT_COUNT];
-    float reference_deg[ARM_JOINT_COUNT];   /* 零空间参考构型，进入数值逆解时锁定 */
-    IkAnalyticBranch_t analytic_branch;
+    float weight[ARM_MAX_JOINTS];
+    float reference_deg[ARM_MAX_JOINTS];   /* 零空间参考构型，进入数值逆解时锁定 */
+    IkSrs7Branch_t analytic_branch;
     float analytic_psi_deg;
     uint8_t analytic_valid;
     uint8_t analytic_shoulder_singular;
@@ -213,7 +219,7 @@ typedef struct {
     uint8_t host_closed_loop_mask;  /* bit i=1：关节 i 追 HOST 目标；0 位输出零力矩 */
     uint8_t host_target_valid_mask; /* bit i=1：关节 i 至少收到过一次 HOST 目标 */
     uint8_t rc_online;          /* RC frame is fresh; reported to the host status frame */
-    float host_target_deg[ARM_JOINT_COUNT]; /* 上位机给出的多圈目标，用于状态显示/复查 */
+    float host_target_deg[ARM_MAX_JOINTS]; /* 上位机给出的多圈目标，用于状态显示/复查 */
 } ArmHost_t;
 
 typedef struct {
@@ -241,8 +247,9 @@ typedef struct {
     ArmConfig_t config;
     ArmState_t state;
     ArmIkType_t ik_type;
+    IkTopology_t ik_topology;       /* Arm_Init 按 DH 表判定：解析逆解可用的构型，NONE 时只能数值逆解 */
     ArmObserver_t observer;
-    ArmJointCtrl_t joint_ctrl[ARM_JOINT_COUNT];
+    ArmJointCtrl_t joint_ctrl[ARM_MAX_JOINTS];
     ArmGravityState_t gravity;
     ArmHost_t host;
     ArmTest_t test;
@@ -250,7 +257,20 @@ typedef struct {
     ArmIkState_t ik;
 } Arm_t;
 
-void Arm_Init(Arm_t *arm, const ArmConfig_t *config);
+/* 实际关节数，以及全部关节的位掩码（掩码是 uint8，关节数最多 8） */
+static inline uint8_t Arm_JointCount(const Arm_t *arm)
+{
+    return arm->config.param.joint_count;
+}
+
+static inline uint8_t Arm_AllJointsMask(const Arm_t *arm)
+{
+    return (uint8_t)((1U << arm->config.param.joint_count) - 1U);
+}
+
+/* 校验 joint_count（ARM_MIN_JOINTS..ARM_MAX_JOINTS）和各关节电机非空；失败返回 false，此时 arm 保持全 0、
+ * joint_count = 0，所有按关节数的循环空转，Arm_Run 不会发任何指令，Arm_SetState 也拒绝离开保护态 */
+bool Arm_Init(Arm_t *arm, const ArmConfig_t *config);
 void Arm_Run(Arm_t *arm);
 /* 状态由上层（遥控输入处理）经此修改，目标状态不属于本机角色时拒绝并返回 false */
 bool Arm_SetState(Arm_t *arm, ArmState_t state);
@@ -262,7 +282,7 @@ void Arm_SetTestInput(Arm_t *arm, int16_t ch1, int16_t ch4);
 void Arm_SetRcInput(Arm_t *arm, int16_t ch0, int16_t ch1, int16_t ch2,
                     int16_t ch3, int16_t ch4);
 
-/* HOST 单关节目标：joint 为 0..ARM_JOINT_COUNT-1。multi_turn=true 时 target_deg 为多圈角，
+/* HOST 单关节目标：joint 为 0..joint_count-1。multi_turn=true 时 target_deg 为多圈角，
  * 必须落在进入 HOST 时锁存的多圈限位内；false 时按旧协议解释为单圈绝对角并映射到当前圈。
  * 只更新指定关节，其他关节保持不变。
  * closed_loop=false 时保存目标，该关节不跑 PID（只剩重力前馈；前馈关闭时输出零力矩）；只有 HOST 状态接受 */

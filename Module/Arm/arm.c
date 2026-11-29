@@ -6,8 +6,8 @@
 #include "arm_jointctrl.h"
 #include "arm_kinematics.h"
 
-/* 重力算法按 ARM_GRAVITY_DOF 个关节写死维度，两处必须一致 */
-_Static_assert(ARM_GRAVITY_DOF == ARM_JOINT_COUNT, "arm_dynamics.h 的关节数必须等于 ARM_JOINT_COUNT");
+/* 重力算法的静态工作区按 ARM_GRAVITY_MAX_DOF 开，必须不小于 Arm 的关节数上限 */
+_Static_assert(ARM_GRAVITY_MAX_DOF >= ARM_MAX_JOINTS, "arm_dynamics.h 的工作区上限必须不小于 ARM_MAX_JOINTS");
 
 #define ARM_STATE_BIT(state)    (1U << (state))
 #define ARM_MASTER_STATE_MASK   (ARM_STATE_BIT(ARM_PROTECTED) | ARM_STATE_BIT(ARM_ENABLE) | \
@@ -28,10 +28,25 @@ static bool Arm_StateAllowed(const Arm_t *arm, ArmState_t state)
     return (mask & ARM_STATE_BIT(state)) != 0U;
 }
 
-void Arm_Init(Arm_t *arm, const ArmConfig_t *config)
+bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
 {
+    const uint8_t n = config->param.joint_count;
+
     memset(arm, 0, sizeof(*arm));
+    /* 先校验再装配：失败时 arm 保持全 0，joint_count = 0，后续循环全部空转 */
+    if (n < ARM_MIN_JOINTS || n > ARM_MAX_JOINTS)
+    {
+        return false;
+    }
+    for (uint8_t i = 0U; i < n; ++i)
+    {
+        if (config->motor.joint[i] == NULL)
+        {
+            return false;
+        }
+    }
     arm->config = *config;
+    arm->ik_topology = IkAnalytic_Detect(config->param.dh, n);
     arm->state = config->state.init_state;
     arm->ik_type = ARM_IK_TYPE_NUMERIC;
     /* 无论初始状态是不是使能态，第一次进使能都要先对齐目标、清 PID */
@@ -40,7 +55,7 @@ void Arm_Init(Arm_t *arm, const ArmConfig_t *config)
     arm->test.align_pending = config->state.init_state == ARM_TEST ? 1U : 0U;
     arm->ik_rc.align_pending = config->state.init_state == ARM_IK ? 1U : 0U;
 
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < n; ++i)
     {
         Motor_t *motor = config->motor.joint[i];
         const ArmJointGain_t *gain = &config->param.gain[i];
@@ -53,6 +68,7 @@ void Arm_Init(Arm_t *arm, const ArmConfig_t *config)
         PIDInitialize(&arm->joint_ctrl[i].pid, gain->kp, gain->ki, gain->kd,
                       gain->d_alpha, gain->sum_error_max, gain->output_max);
     }
+    return true;
 }
 
 /*--------------------------------------状态机--------------------------------------*/
@@ -60,7 +76,7 @@ bool Arm_SetState(Arm_t *arm, ArmState_t state)
 {
     const ArmState_t previous_state = arm->state;
 
-    if (!Arm_StateAllowed(arm, state))
+    if (arm->config.param.joint_count == 0U || !Arm_StateAllowed(arm, state))
     {
         return false;
     }
@@ -141,7 +157,7 @@ ArmHostTargetResult_t Arm_SetHostTarget(Arm_t *arm, uint8_t joint, float target_
     uint8_t bit;
     bool was_closed_loop;
 
-    if (arm == NULL || joint >= ARM_JOINT_COUNT)
+    if (arm == NULL || joint >= arm->config.param.joint_count)
     {
         return ARM_HOST_TARGET_BAD_TARGET;
     }
@@ -227,7 +243,7 @@ void Arm_StopHostControl(Arm_t *arm)
     /* 只清上一周期已算好的前馈指令；Arm_Run 每周期都会重算，所以 HOST 下重力前馈会在下个周期恢复，
      * 要让它真正停掉靠切 ARM_PROTECTED（走零指令路径）或关闭 gravity.enable / 编译开关 */
     Arm_GravityClear(arm);
-    for (uint8_t i = 0U; i < ARM_JOINT_COUNT; ++i)
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         arm->joint_ctrl[i].output = 0.0f;
         PIDReset(&arm->joint_ctrl[i].pid);
@@ -246,10 +262,11 @@ void Arm_GravityUpdate(Arm_t *arm)
     ArmGravityState_t *gravity = &arm->gravity;
 
     gravity->model_valid = ArmDynamics_GravityModel(&arm->config.param.gravity, arm->config.param.dh,
-                                                    arm->observer.joint_deg, gravity->torque_model) ? 1U : 0U;
+                                                    arm->config.param.joint_count, arm->observer.joint_deg,
+                                                    gravity->torque_model) ? 1U : 0U;
     gravity->output_active = 0U;
     /* 重力只做符号和有效性处理，不做单轴预限幅；PID 与重力相加后由控制层统一做总力矩限幅 */
-    ArmDynamics_GravityCommand(gravity->torque_model, gravity->model_valid != 0U,
+    ArmDynamics_GravityCommand(gravity->torque_model, arm->config.param.joint_count, gravity->model_valid != 0U,
                                arm->config.param.gravity.sign, NULL,
                                arm->config.param.gravity.joint_mask, gravity->torque_cmd);
 }
