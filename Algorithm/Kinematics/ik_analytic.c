@@ -1,5 +1,5 @@
 #include "ik_analytic.h"
-
+#include <stddef.h>
 IkTopology_t IkAnalytic_Detect(const DH_Param_t *table, uint8_t n)
 {
     if (table == NULL)

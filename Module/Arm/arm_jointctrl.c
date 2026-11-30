@@ -146,6 +146,161 @@ static void Arm_UpdateTestTarget(Arm_t *arm)
     }
 }
 
+/* 以当前观测角为起点、测试终点为终点规划；任一关节终点超出限位则整体拒绝，不动 */
+static void Arm_StartTraj(Arm_t *arm)
+{
+    ArmTraj_t *tr = &arm->traj;
+    const uint8_t n = arm->config.param.joint_count;
+    float q0[ARM_MAX_JOINTS];
+    float qf[ARM_MAX_JOINTS];
+    float zero[ARM_MAX_JOINTS] = {0.0f};
+    float duration = arm->config.param.traj_duration_s;
+    uint8_t reject = 0U;
+
+    for (uint8_t i = 0U; i < n; ++i)
+    {
+        const ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
+
+        q0[i] = arm->observer.joint_deg[i];
+        qf[i] = q0[i] + (arm->config.param.traj_end_abs_deg[i] - arm->observer.joint_abs_deg[i]);
+        if (!(qf[i] >= ctrl->limit_min_deg && qf[i] <= ctrl->limit_max_deg))
+        {
+            reject |= (uint8_t)(1U << i);   /* 也挡住 NaN */
+        }
+        else
+        {
+            /* 三次曲线端点速度 0，峰值 = 1.5 * |位移| / T；T 取各关节所需的最大值，保证同时到达且不超速 */
+            const float vmax = arm->config.param.traj_max_vel_dps[i];
+            const float h = qf[i] - q0[i];
+            const float t_need = (vmax > 0.0f) ? 1.5f * (h < 0.0f ? -h : h) / vmax : 0.0f;
+
+            if (t_need > duration)
+            {
+                duration = t_need;
+            }
+        }
+    }
+
+    if (reject == 0U && !TrajJoint_Init(&tr->traj, n, q0, qf, zero, zero, duration))
+    {
+        reject = 0xFFU;
+    }
+    tr->reject_mask = reject;
+    if (reject != 0U)
+    {
+        return;
+    }
+    tr->t_s = 0.0f;
+    tr->done = 0U;
+    tr->running = 1U;
+}
+
+/* CH4 回差边沿触发一次；运行中的触发被忽略。非运行时目标保持不变（对齐值或上一条轨迹的终点） */
+static void Arm_UpdateTrajTarget(Arm_t *arm)
+{
+    ArmTraj_t *tr = &arm->traj;
+
+    if (tr->ch4 > ARM_TEST_CH4_SWITCH_THRESHOLD)
+    {
+        if (tr->ch4_switch_armed != 0U)
+        {
+            tr->ch4_switch_armed = 0U;
+            if (tr->running == 0U)
+            {
+                Arm_StartTraj(arm);
+            }
+        }
+    }
+    else if (tr->ch4 < ARM_TEST_CH4_RELEASE_THRESHOLD)
+    {
+        tr->ch4_switch_armed = 1U;
+    }
+
+    if (tr->running != 0U)
+    {
+        float q[ARM_MAX_JOINTS];
+
+        tr->t_s += arm->config.param.traj_cycle_s;
+        TrajJoint_Eval(&tr->traj, tr->t_s, q, NULL, NULL);
+        for (uint8_t i = 0U; i < tr->traj.n; ++i)
+        {
+            arm->joint_ctrl[i].target_deg = q[i];
+        }
+        if (tr->t_s >= tr->traj.duration_s)
+        {
+            tr->running = 0U;
+            tr->done = 1U;
+        }
+    }
+}
+
+/* ARM_TRAJ_CART（左下 + 右中）：进入时以当前 DH 末端位姿建立 IK 目标，之后每个周期把轨迹位姿交给数值 IK。
+ * 终点 = traj_cart.end_pose（traj_end_abs_deg 这组关节角的 DH 正解位姿，Arm_Init 时算好）；起点 = 触发时的当前指令位姿（第一次即进入时的位姿）。
+ * 位置直线 + 姿态 slerp，时间律三次（端点速度 0），总耗时和周期与 ARM_TRAJ 共用 */
+static void Arm_InitTrajCart(Arm_t *arm)
+{
+    ArmTrajCart_t *tc = &arm->traj_cart;
+
+    Arm_AlignJointTarget(arm);
+    memcpy(tc->pose, arm->observer.end_to_base, sizeof(tc->pose));
+    if (Arm_SetNumericIkTarget(arm, (const float (*)[4])tc->pose, NULL) == ARM_IK_OK)
+    {
+        tc->align_pending = 0U;
+        arm->host.ctrl_align_pending = 0U;
+    }
+}
+
+static void Arm_StartTrajCart(Arm_t *arm)
+{
+    ArmTrajCart_t *tc = &arm->traj_cart;
+
+    if (!TrajCart_Init(&tc->traj, (const float (*)[4])tc->pose, (const float (*)[4])tc->end_pose,
+                       arm->config.param.traj_duration_s, TRAJ_TIME_CUBIC))
+    {
+        tc->reject = 1U;
+        return;
+    }
+    tc->reject = 0U;
+    tc->t_s = 0.0f;
+    tc->done = 0U;
+    tc->running = 1U;
+}
+
+static void Arm_UpdateTrajCartTarget(Arm_t *arm)
+{
+    ArmTrajCart_t *tc = &arm->traj_cart;
+
+    if (tc->ch4 > ARM_TEST_CH4_SWITCH_THRESHOLD)
+    {
+        if (tc->ch4_switch_armed != 0U)
+        {
+            tc->ch4_switch_armed = 0U;
+            if (tc->running == 0U)
+            {
+                Arm_StartTrajCart(arm);
+            }
+        }
+    }
+    else if (tc->ch4 < ARM_TEST_CH4_RELEASE_THRESHOLD)
+    {
+        tc->ch4_switch_armed = 1U;
+    }
+
+    if (tc->running != 0U)
+    {
+        tc->t_s += arm->config.param.traj_cycle_s;
+        TrajCart_Eval(&tc->traj, tc->t_s, NULL, NULL, tc->pose);
+        if (tc->t_s >= tc->traj.duration_s)
+        {
+            tc->running = 0U;
+            tc->done = 1U;
+        }
+    }
+    /* 不在运行时 pose 保持不变，IK 继续把关节目标收敛到它 */
+    memcpy(arm->ik.target, tc->pose, sizeof(arm->ik.target));
+    Arm_StepIk(arm);
+}
+
 static float Arm_RcAxis(int16_t channel)
 {
     int16_t value = channel;
@@ -344,6 +499,42 @@ void Arm_UpdateTarget(Arm_t *arm)
         }
         break;
 
+    case ARM_TRAJ:
+        if (arm->traj.align_pending != 0U)
+        {
+            Arm_AlignJointTarget(arm);
+            arm->traj.align_pending = 0U;
+            arm->host.ctrl_align_pending = 0U;
+            break;
+        }
+        Arm_UpdateTrajTarget(arm);
+        for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+        {
+            ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
+
+            ctrl->target_deg = DoubleEdgeLimiter(ctrl->target_deg,
+                                                 ctrl->limit_min_deg,
+                                                 ctrl->limit_max_deg);
+        }
+        break;
+
+    case ARM_TRAJ_CART:
+        if (arm->traj_cart.align_pending != 0U)
+        {
+            Arm_InitTrajCart(arm);
+            break;
+        }
+        Arm_UpdateTrajCartTarget(arm);
+        for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+        {
+            ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
+
+            ctrl->target_deg = DoubleEdgeLimiter(ctrl->target_deg,
+                                                 ctrl->limit_min_deg,
+                                                 ctrl->limit_max_deg);
+        }
+        break;
+
     default:
         Arm_TrackJointTarget(arm);
         break;
@@ -361,7 +552,8 @@ void Arm_UpdateTarget(Arm_t *arm)
 void Arm_JointControl(Arm_t *arm)
 {
     if (arm->state != ARM_ENABLE && arm->state != ARM_HOST &&
-        arm->state != ARM_IK && arm->state != ARM_TEST)
+        arm->state != ARM_IK && arm->state != ARM_TEST &&
+        arm->state != ARM_TRAJ && arm->state != ARM_TRAJ_CART)
     {
         Arm_SendZeroCommand(arm);
         return;
@@ -375,7 +567,8 @@ void Arm_JointControl(Arm_t *arm)
         const bool position_mode = motor->motorcmd.control_mode == MODE_POSITION;
         const bool closed_loop =
             (arm->state == ARM_ENABLE) || (arm->state == ARM_IK) ||
-            (arm->state == ARM_TEST) ||
+            (arm->state == ARM_TEST) || (arm->state == ARM_TRAJ) ||
+            (arm->state == ARM_TRAJ_CART) ||
             ((arm->host.host_closed_loop_mask & (uint8_t)(1U << i)) != 0U);
 
         if (position_mode)
@@ -480,7 +673,8 @@ void Arm_SendJointCommand(Arm_t *arm)
     {
         const bool active =
             arm->state == ARM_ENABLE || arm->state == ARM_IK ||
-            arm->state == ARM_TEST ||
+            arm->state == ARM_TEST || arm->state == ARM_TRAJ ||
+            arm->state == ARM_TRAJ_CART ||
             (arm->state == ARM_HOST &&
              (arm->host.host_closed_loop_mask & (uint8_t)(1U << i)) != 0U);
 

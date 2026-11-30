@@ -13,6 +13,8 @@
 #include "kin_config.h"
 #include "ik_numeric.h"
 #include "pid.h"
+#include "traj_cartesian.h"
+#include "traj_joint.h"
 
 /* 六/七轴臂模块，对象是 J0 ~ J(n-1) 共 n 个关节电机（n = ArmParam_t.joint_count，6 或 7），角度统一 deg，位置统一 m
  * 每个控制周期调用 Arm_Run，内部依次：观测 -> 控制 -> 通信
@@ -48,7 +50,9 @@ typedef enum {
     ARM_SERVANT,        /* 从机：跟随主机 */
     ARM_HOST,           /* 主从共有：上位机设定角度目标，是否闭环由上位机决定 */
     ARM_IK,             /* 主从共有：遥控器输入 TCP 六维位姿，数值 IK 更新关节目标 */
-    ARM_TEST = 8        /* 主从共有：遥控器关节角度测试 */
+    ARM_TEST = 8,       /* 主从共有：遥控器关节角度测试 */
+    ARM_TRAJ,           /* 主从共有：关节轨迹规划调试，CH4 触发后从当前角三次插值到固定测试角 */
+    ARM_TRAJ_CART       /* 主从共有：笛卡尔轨迹规划调试，CH4 触发后末端从进入时的位姿直线 + slerp 到固定测试角的正解位姿 */
 } ArmState_t;
 
 /* ARM_TEST 下 CH1 的增量步长按 2 ms 控制周期换算，满杆约 10 deg/s。
@@ -57,6 +61,9 @@ typedef enum {
 #define ARM_TEST_TARGET_MAX_STEP_DEG      0.02f
 #define ARM_TEST_CH4_SWITCH_THRESHOLD     500
 #define ARM_TEST_CH4_RELEASE_THRESHOLD    300
+
+/* ARM_TRAJ：CH4 回差边沿触发一次轨迹。起止速度为 0 的三次多项式。
+ * 总耗时 T 和轨迹周期在 ArmParam_t 里给出（traj_duration_s / traj_cycle_s），由 module_init.c 配置。 */
 
 /* ARM_IK 遥控器输入：满杆速度 0.05 m/s、5 deg/s，按 2 ms 周期折算为单周期步长。
  * 定位模式 CH1=x、CH2=y、CH3=z；姿态模式 CH0=roll、CH3=pitch、CH2=yaw。 */
@@ -149,6 +156,13 @@ typedef struct {
     ArmJointGain_t gain[ARM_MAX_JOINTS];
     ArmGravityParam_t gravity;      /* 重力补偿：开关、符号、g、参数表指针，见 arm_dynamics.h */
     ArmIkParam_t ik;                /* 数值逆解 */
+    float traj_duration_s;          /* ARM_TRAJ 最小总耗时 T（秒），所有关节共用；峰值速度 = 1.5 * 该关节位移 / T，必须 > 0。
+                                     * 实际 T = max(该值, 各关节 1.5 * |位移| / traj_max_vel_dps)，只对关节规划生效 */
+    float traj_max_vel_dps[ARM_MAX_JOINTS]; /* ARM_TRAJ 各关节最大角速度（deg/s）；<= 0 表示该关节不限速 */
+    float traj_cycle_s;             /* ARM_TRAJ 每次更新推进的时间（秒），必须与 Arm 任务周期一致，必须 > 0 */
+    float traj_end_abs_deg[ARM_MAX_JOINTS]; /* ARM_TRAJ / ARM_TRAJ_CART 的测试终点，按 J0..J(n-1) 顺序，单位 deg，
+                                             * 按单圈绝对角解释；映射到当前圈 = 当前多圈角 + (终点绝对角 - 当前绝对角)。
+                                             * 笛卡尔终点位姿由它按 DH 表正解得到 */
 } ArmParam_t;
 
 typedef struct {
@@ -230,6 +244,33 @@ typedef struct {
     int16_t ch4;
 } ArmTest_t;
 
+/* ARM_TRAJ 运行状态 */
+typedef struct {
+    uint8_t align_pending;          /* 首次进入时锁存限位并把目标对齐观测 */
+    uint8_t ch4_switch_armed;       /* CH4 回到释放区后才允许下一次触发 */
+    uint8_t running;                /* 轨迹正在执行 */
+    uint8_t done;                   /* 上一条轨迹已执行完，目标保持在终点 */
+    uint8_t reject_mask;            /* 上次触发被拒绝时，bit i = 关节 i 的终点超出限位（或参数非法时为全 1） */
+    int16_t ch4;
+    float t_s;                      /* 轨迹已运行时间 */
+    TrajJoint_t traj;
+} ArmTraj_t;
+
+/* ARM_TRAJ_CART 运行状态。位姿均为 DH 末端系在基座系下的 4x4 变换，时间参数与 ARM_TRAJ 共用 */
+typedef struct {
+    uint8_t align_pending;          /* 首次进入时锁存限位、对齐观测，并以当前末端位姿建立 IK 目标 */
+    uint8_t ch4_switch_armed;       /* CH4 回到释放区后才允许下一次触发 */
+    uint8_t running;                /* 轨迹正在执行 */
+    uint8_t done;                   /* 上一条轨迹已执行完，位姿保持在终点 */
+    uint8_t reject;                 /* 1：上次触发时轨迹参数非法，没有启动 */
+    int16_t ch4;
+    float t_s;                      /* 轨迹已运行时间 */
+    float end_pose[4][4];           /* 理论目标位姿：traj_end_abs_deg 按 DH 表正解，DH 末端系在基座系下，Arm_Init 时算好 */
+    float end_tcp_pose[4][4];       /* 同一目标换算到 TCP 系（末端沿 z 偏移），便于和 observer.tcp_to_base 对比 */
+    float pose[4][4];               /* 当前指令位姿：进入时取观测位姿，运行中随轨迹更新，下一次触发的起点 */
+    TrajCart_t traj;
+} ArmTrajCart_t;
+
 typedef struct {
     uint8_t align_pending;          /* 首次进入 ARM_IK 时用当前 TCP 位姿建立目标 */
     uint8_t attitude_mode;          /* 0：位置输入；1：姿态输入 */
@@ -253,6 +294,8 @@ typedef struct {
     ArmGravityState_t gravity;
     ArmHost_t host;
     ArmTest_t test;
+    ArmTraj_t traj;
+    ArmTrajCart_t traj_cart;
     ArmIkRc_t ik_rc;
     ArmIkState_t ik;
 } Arm_t;

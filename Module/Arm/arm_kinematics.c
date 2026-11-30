@@ -78,6 +78,11 @@ void Arm_ExtractPose(Arm_t *arm)
     memcpy(obs->tcp_euler_deg, obs->euler_deg, sizeof(obs->tcp_euler_deg));
 }
 
+void Arm_EndPoseToTcp(const float end_pose[4][4], float tcp_pose[4][4])
+{
+    Trans4_Mul(end_pose, s_end_to_tcp, tcp_pose);
+}
+
 void Arm_TcpTargetToEnd(const float tcp_target[4][4], float end_target[4][4])
 {
     float tcp_to_end[4][4];

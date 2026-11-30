@@ -13,11 +13,13 @@ _Static_assert(ARM_GRAVITY_MAX_DOF >= ARM_MAX_JOINTS, "arm_dynamics.h 的工作�
 #define ARM_MASTER_STATE_MASK   (ARM_STATE_BIT(ARM_PROTECTED) | ARM_STATE_BIT(ARM_ENABLE) | \
                                  ARM_STATE_BIT(ARM_FEEDBACK) | ARM_STATE_BIT(ARM_MASTER) | \
                                  ARM_STATE_BIT(ARM_HOST) | ARM_STATE_BIT(ARM_IK) | \
-                                 ARM_STATE_BIT(ARM_TEST))
+                                 ARM_STATE_BIT(ARM_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
+                                 ARM_STATE_BIT(ARM_TRAJ_CART))
 #define ARM_SERVANT_STATE_MASK  (ARM_STATE_BIT(ARM_PROTECTED) | ARM_STATE_BIT(ARM_ENABLE) | \
                                  ARM_STATE_BIT(ARM_AUTO) | ARM_STATE_BIT(ARM_SERVANT) | \
                                  ARM_STATE_BIT(ARM_HOST) | ARM_STATE_BIT(ARM_IK) | \
-                                 ARM_STATE_BIT(ARM_TEST))
+                                 ARM_STATE_BIT(ARM_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
+                                 ARM_STATE_BIT(ARM_TRAJ_CART))
 
 /* 目标状态是否属于本机角色的状态集 */
 static bool Arm_StateAllowed(const Arm_t *arm, ArmState_t state)
@@ -38,6 +40,10 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
     {
         return false;
     }
+    if (!(config->param.traj_duration_s > 0.0f) || !(config->param.traj_cycle_s > 0.0f))
+    {
+        return false;   /* 也挡住 NaN */
+    }
     for (uint8_t i = 0U; i < n; ++i)
     {
         if (config->motor.joint[i] == NULL)
@@ -46,6 +52,10 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
         }
     }
     arm->config = *config;
+    /* 理论目标位姿：测试终点关节角按 DH 表正解，存下来供调试观察，触发时直接用 */
+    DH_ForwardKinematics(config->param.dh, config->param.traj_end_abs_deg, n,
+                         arm->traj_cart.end_pose);
+    Arm_EndPoseToTcp((const float (*)[4])arm->traj_cart.end_pose, arm->traj_cart.end_tcp_pose);
     arm->ik_topology = IkAnalytic_Detect(config->param.dh, n);
     arm->state = config->state.init_state;
     arm->ik_type = ARM_IK_TYPE_NUMERIC;
@@ -54,6 +64,8 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
     arm->host.host_align_pending = config->state.init_state == ARM_HOST ? 1U : 0U;
     arm->test.align_pending = config->state.init_state == ARM_TEST ? 1U : 0U;
     arm->ik_rc.align_pending = config->state.init_state == ARM_IK ? 1U : 0U;
+    arm->traj.align_pending = config->state.init_state == ARM_TRAJ ? 1U : 0U;
+    arm->traj_cart.align_pending = config->state.init_state == ARM_TRAJ_CART ? 1U : 0U;
 
     for (uint8_t i = 0U; i < n; ++i)
     {
@@ -100,6 +112,19 @@ bool Arm_SetState(Arm_t *arm, ArmState_t state)
             arm->ik_rc.attitude_mode = 0U;
             arm->ik_rc.ch4_switch_armed = 0U;
         }
+        /* 每次状态切换都丢弃正在执行的轨迹；进入后 CH4 必须先回到释放区才能触发 */
+        arm->traj.align_pending = state == ARM_TRAJ ? 1U : 0U;
+        arm->traj_cart.align_pending = state == ARM_TRAJ_CART ? 1U : 0U;
+        arm->traj_cart.ch4_switch_armed = 0U;
+        arm->traj_cart.running = 0U;
+        arm->traj_cart.done = 0U;
+        arm->traj_cart.reject = 0U;
+        arm->traj_cart.t_s = 0.0f;
+        arm->traj.ch4_switch_armed = 0U;
+        arm->traj.running = 0U;
+        arm->traj.done = 0U;
+        arm->traj.reject_mask = 0U;
+        arm->traj.t_s = 0.0f;
 
         /* HOST / IK 的每次进出都从零闭环、零有效目标开始，IK 活动状态一并退出 */
         arm->host.host_closed_loop_mask = 0U;
@@ -143,6 +168,8 @@ void Arm_SetRcInput(Arm_t *arm, int16_t ch0, int16_t ch1, int16_t ch2,
 
     arm->test.ch1 = ch1;
     arm->test.ch4 = ch4;
+    arm->traj.ch4 = ch4;
+    arm->traj_cart.ch4 = ch4;
     arm->ik_rc.ch0 = ch0;
     arm->ik_rc.ch1 = ch1;
     arm->ik_rc.ch2 = ch2;

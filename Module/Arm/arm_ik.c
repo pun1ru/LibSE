@@ -128,7 +128,7 @@ ArmIkResult_t Arm_SetNumericIkTarget(Arm_t *arm, const float target[4][4], const
     const float *use_weight;
     bool keep_reference;
 
-    if (arm->state != ARM_HOST && arm->state != ARM_IK)
+    if (arm->state != ARM_HOST && arm->state != ARM_IK && arm->state != ARM_TRAJ_CART)
     {
         return ARM_IK_WRONG_STATE;
     }
@@ -293,7 +293,7 @@ void Arm_StepNumericIk(Arm_t *arm)
     float peak_deg = 0.0f;
 
     if (ik->active == 0U ||
-        (arm->state != ARM_HOST && arm->state != ARM_IK))
+        (arm->state != ARM_HOST && arm->state != ARM_IK && arm->state != ARM_TRAJ_CART))
     {
         return;
     }

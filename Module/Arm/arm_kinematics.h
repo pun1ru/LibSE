@@ -12,6 +12,8 @@ void Arm_UpdateJointAngle(Arm_t *arm);
 void Arm_ForwardKinematics(Arm_t *arm);
 /* DH 末端/TCP 到基座的变换 -> 三维坐标与欧拉角 */
 void Arm_ExtractPose(Arm_t *arm);
+/* DH 末端位姿 -> TCP 位姿（Arm_TcpTargetToEnd 的反向）。 */
+void Arm_EndPoseToTcp(const float end_pose[4][4], float tcp_pose[4][4]);
 /* 将基座系下的 TCP 目标位姿换算为 DH 末端目标位姿，供现有数值 IK 使用。 */
 void Arm_TcpTargetToEnd(const float tcp_target[4][4], float end_target[4][4]);
 /* 将 IK 内部保存的 DH 末端目标换算回 TCP 位姿并提取位置/欧拉角。 */
