@@ -127,6 +127,9 @@ void DMMotor_Init(DMMotor_t *motor, FDCAN_HandleTypeDef *can,
     DMMotorConfig_t saved_config = *config;
     switch (saved_config.motor_type) {
     case DM_4310:
+        if (saved_config.lsb.p_max > saved_config.lsb.p_min) {
+            break;  /* 调用方已给出 LSB（与电机上位机里的 PMAX/VMAX/TMAX 一致），不覆盖 */
+        }
 #if DM4310_USE_LEGACY_LSB
         saved_config.lsb.p_min = DM4310_LEGACY_P_MIN;
         saved_config.lsb.p_max = DM4310_LEGACY_P_MAX;
@@ -151,6 +154,22 @@ void DMMotor_Init(DMMotor_t *motor, FDCAN_HandleTypeDef *can,
         saved_config.lsb.t_max = DM4310_T_MAX;
 #endif
         break;
+    case DM_4340:
+        if (saved_config.lsb.p_max > saved_config.lsb.p_min) {
+            break;  /* 调用方已给出 LSB（与电机上位机里的 PMAX/VMAX/TMAX 一致），不覆盖 */
+        }
+        /* 没给 LSB 时沿用老工程 DM_driver.h 的 P±12.5 V±30 T±10，老工程 4340 与 4310 共用这一套 */
+        saved_config.lsb.p_min = DM4310_LEGACY_P_MIN;
+        saved_config.lsb.p_max = DM4310_LEGACY_P_MAX;
+        saved_config.lsb.v_min = DM4310_LEGACY_V_MIN;
+        saved_config.lsb.v_max = DM4310_LEGACY_V_MAX;
+        saved_config.lsb.kp_min = DM4310_LEGACY_KP_MIN;
+        saved_config.lsb.kp_max = DM4310_LEGACY_KP_MAX;
+        saved_config.lsb.kd_min = DM4310_LEGACY_KD_MIN;
+        saved_config.lsb.kd_max = DM4310_LEGACY_KD_MAX;
+        saved_config.lsb.t_min = DM4310_LEGACY_T_MIN;
+        saved_config.lsb.t_max = DM4310_LEGACY_T_MAX;
+        break;
     case DM_6006:
         saved_config.lsb.p_min = DM6006_P_MIN;
         saved_config.lsb.p_max = DM6006_P_MAX;
@@ -170,7 +189,8 @@ void DMMotor_Init(DMMotor_t *motor, FDCAN_HandleTypeDef *can,
     memset(motor, 0, sizeof(*motor));
     motor->motor_config = saved_config;
     float gear_ratio = saved_config.motor_type == DM_4310 ? DM4310_GEAR_RATIO :
-                                                           DM6006_GEAR_RATIO;
+                       saved_config.motor_type == DM_4340 ? DM4340_GEAR_RATIO :
+                                                            DM6006_GEAR_RATIO;
     Motor_BaseInit(&motor->base, can, config->zero_point, config->inverse, gear_ratio);
     motor->base.motorcmd.control_mode = config->control_mode;
     motor->base.feedback_id = config->feedback_id;

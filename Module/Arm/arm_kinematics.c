@@ -41,6 +41,19 @@ void Arm_UpdateJointAngle(Arm_t *arm)
         arm->observer.joint_abs_deg[i] = direction * motor->feedback.abs_angle_deg;
         arm->observer.joint_deg[i] = direction * motor->feedback.multi_angle_deg;
     }
+
+    /* Differential wrist: q6 = q5 + q6, using the zeroed and direction-mapped
+     * motor angles. User-facing joint numbers are 1-based. */
+    if (arm->config.param.use_differential &&
+        arm->config.param.joint_count > ARM_J5)
+    {
+        arm->observer.joint_abs_deg[ARM_J5] =
+            arm->observer.joint_abs_deg[ARM_J4] +
+            arm->observer.joint_abs_deg[ARM_J5];
+        arm->observer.joint_deg[ARM_J5] =
+            arm->observer.joint_deg[ARM_J4] +
+            arm->observer.joint_deg[ARM_J5];
+    }
 }
 
 void Arm_ForwardKinematics(Arm_t *arm)

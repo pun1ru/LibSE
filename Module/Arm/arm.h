@@ -136,6 +136,7 @@ typedef struct {
 //好像可以综合电机编码器和力矩方向应该固定的
 typedef struct {
     uint8_t joint_count;                    //关节数量
+    bool use_differential;                  // true: q6 = q5 + q6 (1-based motors)
     DH_Param_t dh[ARM_MAX_JOINTS];          //dh参数表
     float end_to_tcp[4][4];                 //末端到tcp的变换矩阵
     uint16_t zero_point[ARM_MAX_JOINTS];    //软件零点

@@ -39,12 +39,19 @@
 #define LK_MG6012E_I8_NM_PER_LSB          (LK_MG6012E_I8_TORQUE_CONSTANT * LK_MG_CURRENT_PER_LSB)
 
 /* 具体型号，参数取自 LK_MOTOR.pdf 选型册和 CAN 协议；新增型号时在 LKMotor.c 的参数表里补一行 */
+/* MG8016E-i6：减速比 6，扭矩常数 0.24 N*m/A（用户给定），电流 LSB 沿用老工程 engineer26orangemaster 的 66/4096 */
+#define LK_MG8016_I6_GEAR_RATIO           6.0f
+#define LK_MG8016_I6_TORQUE_CONSTANT      0.24f
+#define LK_MG8016_I6_CURRENT_PER_LSB      (66.0f / 4096.0f)
+#define LK_MG8016_I6_NM_PER_LSB           (LK_MG8016_I6_TORQUE_CONSTANT * LK_MG8016_I6_CURRENT_PER_LSB)
+
 typedef enum {
     LK_MG6012E_I8,  ///< 双磁编，MG6012E-i8B（带刹车版）电气参数相同
     LK_MG5010E_I10, /* 减速比 10，参考臂 PitchB */
     LK_MF4015,      /* 直驱，参考臂 RollB、PitchF */
     LK_MF4005_25T,  /* 直驱，参考臂 RollF，绕组待确认 */
     LK_MF4005_40T,  /* 直驱，参考臂 RollF，绕组待确认 */
+    LK_MG8016_I6,   /* 减速比 6，大 Yaw */
     LK_MODEL_COUNT
 } LKMotorModel_t;
 

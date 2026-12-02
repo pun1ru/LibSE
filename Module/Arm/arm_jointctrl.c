@@ -664,6 +664,14 @@ void Arm_SendZeroCommand(Arm_t *arm)
         motor->motorcmd.control_mode = mode;
         motor->motorops.sendcommand(motor);
     }
+    Motor_t *tcp = arm->config.motor.tcp_motor;
+    if (tcp != NULL && tcp->motorops.sendcommand != NULL)
+    {
+        ControlMode_t mode = tcp->motorcmd.control_mode;
+        memset(&tcp->motorcmd, 0, sizeof(tcp->motorcmd));
+        tcp->motorcmd.control_mode = mode;
+        tcp->motorops.sendcommand(tcp);
+    }
 }
 
 void Arm_SendJointCommand(Arm_t *arm)
@@ -689,6 +697,14 @@ void Arm_SendJointCommand(Arm_t *arm)
             motor->motorops.sendcommand(motor);
         }
     }
+    Motor_t *tcp = arm->config.motor.tcp_motor;
+    if (tcp != NULL && tcp->motorops.sendcommand != NULL)
+    {
+        ControlMode_t mode = tcp->motorcmd.control_mode;
+        memset(&tcp->motorcmd, 0, sizeof(tcp->motorcmd));
+        tcp->motorcmd.control_mode = mode;
+        tcp->motorops.sendcommand(tcp);
+    }
 }
 
 void Arm_SendEnableCommand(Arm_t *arm)
@@ -702,6 +718,11 @@ void Arm_SendEnableCommand(Arm_t *arm)
             motor->motorops.enable(motor);
         }
     }
+    Motor_t *tcp = arm->config.motor.tcp_motor;
+    if (tcp != NULL && tcp->motorops.enable != NULL)
+    {
+        tcp->motorops.enable(tcp);
+    }
 }
 
 void Arm_SendDisableCommand(Arm_t *arm)
@@ -714,5 +735,10 @@ void Arm_SendDisableCommand(Arm_t *arm)
         {
             motor->motorops.disable(motor);
         }
+    }
+    Motor_t *tcp = arm->config.motor.tcp_motor;
+    if (tcp != NULL && tcp->motorops.disable != NULL)
+    {
+        tcp->motorops.disable(tcp);
     }
 }

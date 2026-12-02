@@ -80,6 +80,12 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
         PIDInitialize(&arm->joint_ctrl[i].pid, gain->kp, gain->ki, gain->kd,
                       gain->d_alpha, gain->sum_error_max, gain->output_max);
     }
+    if (config->motor.tcp_motor != NULL &&
+        config->periph.can[ARM_J6] != NULL)
+    {
+        (void)Motor_BindCan(config->motor.tcp_motor,
+                            config->periph.can[ARM_J6]);
+    }
     return true;
 }
 

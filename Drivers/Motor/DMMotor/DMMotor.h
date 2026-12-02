@@ -49,6 +49,8 @@ void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8], uint32_t rec_id);
 /* 减速比取自 DM-J4310-2EC、DM-J6006-2EC 手册 */
 #define DM4310_GEAR_RATIO 10.0f
 #define DM6006_GEAR_RATIO 6.0f
+/* 老工程 engineer26orangemaster 的 MOTORDM4340_Reductionratio = 40 */
+#define DM4340_GEAR_RATIO 40.0f
 
 #define DM4310_P_MIN -3.14159f
 #define DM4310_P_MAX 3.14159f
@@ -74,6 +76,9 @@ void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8], uint32_t rec_id);
 #define DM4310_LEGACY_T_MAX 10.0f
 /* 暂时使用旧工程的 LSB：1 用 DM4310_LEGACY_*，0 用上面的 DM4310_* */
 #define DM4310_USE_LEGACY_LSB 0
+/* 老工程 PitchF 的电机上位机 PMAX 是 3.14，其余 LSB 与 DM4310_LEGACY_* 相同 */
+#define DM4310_LEGACY_PITCHF_P_MIN -3.14f
+#define DM4310_LEGACY_PITCHF_P_MAX 3.14f
 
 /* MIT limits must match the values configured in the motor controller. */
 #define DM6006_P_MIN -3.14f
