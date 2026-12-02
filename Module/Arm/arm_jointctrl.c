@@ -559,11 +559,14 @@ void Arm_JointControl(Arm_t *arm)
         return;
     }
 
+    /* 关节目标换算成电机目标，下面的 PID 全部在电机空间里算 */
+    Arm_JointTargetToMotor(arm);
+
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
         Motor_t *motor = arm->config.motor.joint[i];
-        const float observed_deg = arm->observer.joint_deg[i];
+        const float observed_deg = arm->observer.motor_deg[i];
         const bool position_mode = motor->motorcmd.control_mode == MODE_POSITION;
         const bool closed_loop =
             (arm->state == ARM_ENABLE) || (arm->state == ARM_IK) ||
@@ -579,7 +582,7 @@ void Arm_JointControl(Arm_t *arm)
         }
         else if (closed_loop)
         {
-            ctrl->output = PIDUpdate(&ctrl->pid, ctrl->target_deg - observed_deg);
+            ctrl->output = PIDUpdate(&ctrl->pid, ctrl->motor_target_deg - observed_deg);
         }
         else
         {
@@ -620,7 +623,7 @@ static void Arm_WriteJointCommand(const Arm_t *arm, uint8_t joint, bool active)
             const float direction =
                 arm->config.param.direction[joint] < 0 ? -1.0f : 1.0f;
 
-            cmd->position = direction * arm->joint_ctrl[joint].target_deg *
+            cmd->position = direction * arm->joint_ctrl[joint].motor_target_deg *
                             MOTOR_DEG_TO_RAD;
         }
         break;

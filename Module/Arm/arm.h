@@ -157,7 +157,8 @@ typedef struct {
 
 /*--------------------------------------观测--------------------------------------*/
 typedef struct {
-    float joint_deg[ARM_MAX_JOINTS];                   /* 多圈关节角，方向已按 ArmParam_t.direction 折算 */
+    float motor_deg[ARM_MAX_JOINTS];                   /* 多圈电机角（差速前），方向已按 ArmParam_t.direction 折算，PID 反馈用 */
+    float joint_deg[ARM_MAX_JOINTS];                   /* 多圈关节角，方向已按 ArmParam_t.direction 折算；差速腕下 J5 = 电机 J4 + 电机 J5 */
     float joint_abs_deg[ARM_MAX_JOINTS];               /* 单圈绝对角，用于把绝对限位映射到当前圈 */
     float end_to_base[4][4];                            /* DH 末端到基座的齐次变换，仅供底层 IK 换算 */
     float tcp_to_base[4][4];                            /* TCP 到基座的齐次变换*/
@@ -171,7 +172,8 @@ typedef struct {
  * 折叠会让跨度超过 180 的关节走 ±180 那侧的禁行区 */
 typedef struct {
     PIDStruct pid;          /* 角度环 PID 状态 */
-    float target_deg;       /* 多圈目标角，使能时持续跟踪观测并限制在入场锁存区间 */
+    float target_deg;       /* 多圈关节目标角，使能时持续跟踪观测并限制在入场锁存区间 */
+    float motor_target_deg; /* 多圈电机目标角，由 Arm_JointTargetToMotor 从 target_deg 换算，PID 与位置指令用 */
     float limit_min_deg;    /* 进使能时锁存的多圈下限 */
     float limit_max_deg;    /* 进使能时锁存的多圈上限 */
     float output;           /* 角度环输出，力矩口径 N*m */

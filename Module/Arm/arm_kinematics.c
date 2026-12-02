@@ -39,7 +39,8 @@ void Arm_UpdateJointAngle(Arm_t *arm)
 
         Motor_UpdateFeedbackStatus(motor);
         arm->observer.joint_abs_deg[i] = direction * motor->feedback.abs_angle_deg;
-        arm->observer.joint_deg[i] = direction * motor->feedback.multi_angle_deg;
+        arm->observer.motor_deg[i] = direction * motor->feedback.multi_angle_deg;
+        arm->observer.joint_deg[i] = arm->observer.motor_deg[i];
     }
 
     /* Differential wrist: q6 = q5 + q6, using the zeroed and direction-mapped
@@ -53,6 +54,24 @@ void Arm_UpdateJointAngle(Arm_t *arm)
         arm->observer.joint_deg[ARM_J5] =
             arm->observer.joint_deg[ARM_J4] +
             arm->observer.joint_deg[ARM_J5];
+    }
+}
+
+/* 关节目标 -> 电机目标，Arm_UpdateJointAngle 的反向：差速腕下 q6 = m5 + m6，所以 m6 = q6 - q5。
+ * 只换算 target_deg，不动限位，限位仍在关节空间 */
+void Arm_JointTargetToMotor(Arm_t *arm)
+{
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+    {
+        arm->joint_ctrl[i].motor_target_deg = arm->joint_ctrl[i].target_deg;
+    }
+
+    if (arm->config.param.use_differential &&
+        arm->config.param.joint_count > ARM_J5)
+    {
+        arm->joint_ctrl[ARM_J5].motor_target_deg =
+            arm->joint_ctrl[ARM_J5].target_deg -
+            arm->joint_ctrl[ARM_J4].target_deg;
     }
 }
 

@@ -8,6 +8,8 @@
 bool Arm_CalibrateZero(Arm_t *arm);
 /* 电机反馈 -> 关节角，方向按 ArmParam_t.direction 折算（+1 正向转编码器增大，-1 减小） */
 void Arm_UpdateJointAngle(Arm_t *arm);
+/* 关节目标 -> 电机目标，Arm_UpdateJointAngle 的反向（差速腕：电机 J5 = 关节 J5 - 关节 J4） */
+void Arm_JointTargetToMotor(Arm_t *arm);
 /* 关节角 -> 末端到基座的齐次变换，DH 正运动学 */
 void Arm_ForwardKinematics(Arm_t *arm);
 /* DH 末端/TCP 到基座的变换 -> 三维坐标与欧拉角 */
