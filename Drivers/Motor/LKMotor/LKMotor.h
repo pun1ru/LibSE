@@ -62,12 +62,12 @@ typedef struct {
     LKMotorConfig_t motor_config;
     int64_t zero_angle_raw;         /* Mechanical zero in the 0x92 native angle frame. */
     uint32_t position_poll_counter;
-    uint16_t last_feedback_id;
+    uint32_t last_feedback_id;
 } LKMotor_t;
 
 void LKMotor_Init(LKMotor_t *motor, FDCAN_HandleTypeDef *can,
                   const LKMotorConfig_t *config);
-void LKMotor_Feedback(LKMotor_t *motor, const uint8_t data[8], uint16_t rec_id);
+void LKMotor_Feedback(LKMotor_t *motor, const uint8_t data[8], uint32_t rec_id);
 void LKMotor_SendCommand(LKMotor_t *motor);
 void LKMotor_RequestFeedback(LKMotor_t *motor);
 

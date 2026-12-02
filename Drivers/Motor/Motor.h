@@ -7,12 +7,12 @@
 #include "CAN_driver.h"
 #include "fdcan.h"
 
-typedef enum {      //电机控制模式 Control mode
-    MODE_POSITION,  ///< 位置控制模式 Position control mode
-    MODE_VELOCITY,  ///< 速度控制模式 Velocity control mode
-    MODE_TORQUE,    ///< 力矩控制模式 Torque control mode
-    MODE_CURRENT,   ///< 电流控制模式 Current control mode
-    MODE_MIT,       ///< MIT 控制模式 MIT control mode
+typedef enum {
+    MODE_POSITION,  /* Position control mode */
+    MODE_VELOCITY,  /* Velocity control mode */
+    MODE_TORQUE,    /* Torque control mode */
+    MODE_CURRENT,   /* Current control mode */
+    MODE_MIT,       /* MIT control mode */
 } ControlMode_t;
 
 typedef enum {
@@ -48,19 +48,19 @@ typedef struct {
 #define MOTOR_FEEDBACK_TIMEOUT_MS  100U
 
 typedef struct {
-    uint32_t timestamp;                  ///< Feedback function call count
-    uint8_t error_id;                    ///< 电机错误码 Motor error code
-    MotorStatus_t status;                ///< 电机状态 Motor status
-    uint16_t encoder;                   // 电机反馈的原始编码器值
-    float abs_angle_rad;  ///< 相对零点的单圈角度 (-pi, pi] rad
-    float abs_angle_deg;  ///< 相对零点的单圈角度 (-180, 180] deg
-    float multi_angle_rad; ///< 多圈角度 Multi-turn angle, rad
-    float multi_angle_deg; ///< 多圈角度 Multi-turn angle, deg
-    float velocity_rpm;                  ///< 转速 Speed, rpm
-    float omega_rads;                    ///< 角速度 Angular velocity, rad/s
-    float torque_nm;                     ///< 扭矩 Torque, N*m
-    float temp;                          ///< 温度 Temperature
-    float current;                       // Motor current in amperes
+    uint32_t timestamp;                  /* Feedback function call count */
+    uint8_t error_id;                    /* Motor error code */
+    MotorStatus_t status;                /* Motor status */
+    uint16_t encoder;                    /* Raw encoder value */
+    float abs_angle_rad;                 /* Zeroed single-turn angle, rad */
+    float abs_angle_deg;                 /* Zeroed single-turn angle, deg */
+    float multi_angle_rad;               /* Multi-turn angle, rad */
+    float multi_angle_deg;               /* Multi-turn angle, deg */
+    float velocity_rpm;                  /* Speed, rpm */
+    float omega_rads;                    /* Angular velocity, rad/s */
+    float torque_nm;                     /* Torque, N*m */
+    float temp;                          /* Temperature, deg C */
+    float current;                       /* Motor current, A */
 } Feedback_t;
 
 typedef struct Motor_t Motor_t;
@@ -72,44 +72,44 @@ typedef struct {
     void (*sendgroupcommand)(Motor_t *motor);
     void (*requestfeedback)(Motor_t *motor);
     void (*clearerror)(Motor_t *motor);
-    void (*getfeedback)(Motor_t *motor, const uint8_t *data, uint16_t rec_id);
+    void (*getfeedback)(Motor_t *motor, const uint8_t *data, uint32_t rec_id);
 } MotorOps_t;
 
-struct Motor_t{
+struct Motor_t {
     Feedback_t feedback;
     MotorCmd_t motorcmd;
     MotorOps_t motorops;
-    FDCAN_HandleTypeDef *can;           // 电机所在 CAN 总线
-    uint16_t feedback_id;               // 电机反馈帧的 CAN ID，由各驱动 Init 填写，Motor_BindCan 用
-    uint16_t zero_point;               // 人为标定的原始编码器零点
-    bool inverse;                       // 反转电流或力矩命令方向；反馈保持原始方向，由使用方（云台）按此标志折算
-    float gear_ratio;                   // 减速比 = 转子转速 / 输出轴转速，无减速箱为 1，由各电机驱动填写
-    float torque_constant;              // 电流到力矩的系数 N*m/A，口径见各驱动，0 表示该驱动不提供
-    int32_t multi_turn_count;           // 软件累计圈数
-    float last_abs_angle_rad;           // 上一次零点化单圈角，用于跨圈判断
-    uint32_t last_feedback_ms;          // 最近一次有效角度反馈时间
-    uint32_t last_feedback_timestamp;   // 上次观察到的 feedback.timestamp
-    uint8_t feedback_angle_valid;       // 是否已有可用于跨圈判断的角度
+    FDCAN_HandleTypeDef *can;
+    uint32_t feedback_id;
+    uint32_t feedback_id_mask;
+    uint16_t zero_point;
+    bool inverse;
+    float gear_ratio;
+    float torque_constant;
+    int32_t multi_turn_count;
+    float last_abs_angle_rad;
+    uint32_t last_feedback_ms;
+    uint32_t last_feedback_timestamp;
+    uint8_t feedback_angle_valid;
 };
 
-/* inverse 对应的方向系数 ±1，使用方用它把反馈折算到与指令同向 */
+/* Direction multiplier used by callers to align feedback with commands. */
 static inline float Motor_Direction(const Motor_t *motor)
 {
     return motor->inverse ? -1.0f : 1.0f;
 }
 
-/* 基类构造：子类 Init 在 memset 之后调用，再填写各自的 motorops */
+/* Initialize the common base before assigning driver-specific callbacks. */
 void Motor_BaseInit(Motor_t *motor, FDCAN_HandleTypeDef *can,
                     uint16_t zero_point, bool inverse, float gear_ratio);
 
-/* 把电机的反馈帧绑到 CAN 实例上，之后收到 feedback_id 的帧会自动进 motorops.getfeedback
- * 在 Init 之后、CAN 启动之前调用；绑定表满返回 false */
+/* Bind a standard or extended feedback frame. Extended IDs use the mask. */
 bool Motor_BindCan(Motor_t *motor, CanInstance_t *can);
 
-/* 填写零点化单圈角，并按相邻帧跨 +/-pi 的情况更新软件多圈角 */
+/* Update wrapped and software multi-turn angles. */
 void Motor_UpdateFeedbackAngle(Motor_t *motor, float angle_rad);
 
-/* 周期调用；反馈超时后清圈并以 MOTOR_NO_FEEDBACK 标记，下一帧从零圈重新建立 */
+/* Poll feedback liveness and mark stale feedback. */
 void Motor_UpdateFeedbackStatus(Motor_t *motor);
 
 #endif

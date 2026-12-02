@@ -61,16 +61,8 @@ bool IkNumeric_IsValidWeights(const float *weight, uint8_t n);
 /* KIN_MIN_JOINTS <= n <= IK_NUMERIC_MAX_JOINTS */
 bool IkNumeric_IsValidJointCount(uint8_t n);
 
-/* 几何 Jacobian（行 0..2 线速度、3..5 角速度，基座系），第 i 列对应第 i 个关节。
- * frames[k] = T_{0,k+1}（基座到坐标系 k+1），改进 DH 下第 i 个关节绕坐标系 i+1 的 z 轴转，轴线过该坐标系原点 */
-void IkNumeric_Jacobian(const float (*frames)[4][4], uint8_t n, float jac[6][IK_NUMERIC_MAX_JOINTS]);
-
 /* 位姿误差：e[0..2] = p_d − p_c，e[3..5] = ½ Σ_k r_c,k × r_d,k（小角度下 ≈ 旋转向量，基座系） */
 void IkNumeric_PoseError(const float current[4][4], const float desired[4][4], float e[6]);
-
-/* 逐关节累乘的正运动学：frames[k] = T_{0,k+1}，最后一个是末端 */
-void IkNumeric_Frames(const DH_Param_t *table, const float *q_deg, uint8_t n,
-                      float (*frames)[4][4]);
 
 /* 在 q_deg 处做一步。q_ref_deg 是零空间参考构型；limit_min/max_deg 是多圈限位，与 q_deg 同一圈；
  * weight 是关节权重（越大越不愿动）。输出写进 out，out->ok = false 时 dq 全 0 */

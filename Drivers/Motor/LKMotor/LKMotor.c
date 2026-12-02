@@ -197,7 +197,7 @@ static void LKMotor_RequestFromBase(Motor_t *base)
 }
 
 static void LKMotor_FeedbackFromBase(Motor_t *base, const uint8_t *data,
-                                     uint16_t rec_id)
+                                     uint32_t rec_id)
 {
     LKMotor_Feedback((LKMotor_t *)base, data, rec_id);
 }
@@ -309,7 +309,7 @@ void LKMotor_RequestFeedback(LKMotor_t *motor)
     LKMotor_SendFrame(motor, data);
 }
 
-void LKMotor_Feedback(LKMotor_t *motor, const uint8_t data[8], uint16_t rec_id)
+void LKMotor_Feedback(LKMotor_t *motor, const uint8_t data[8], uint32_t rec_id)
 {
     if (rec_id != motor->base.feedback_id)
     {

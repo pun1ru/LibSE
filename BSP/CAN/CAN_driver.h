@@ -24,6 +24,7 @@ uint32_t CanDebug_RxCount(uint16_t id);
 
 #define CAN_TX_QUEUE_LENGTH 16U
 #define CAN_STANDARD_ID_MAX 0x7FFU
+#define CAN_EXTENDED_ID_MAX 0x1FFFFFFFU
 #define CAN_FRAME_DATA_MAX 8U
 #define CAN_RECOVER_REASON_BUS_OFF     1U
 #define CAN_RECOVER_REASON_TX_STUCK    2U
@@ -74,17 +75,27 @@ typedef struct {
 } CANTxMonitor;
 
 #define CAN_RX_BINDING_MAX 8U
+#define CAN_RX_EXT_BINDING_MAX 16U
 
 /* 接收绑定：收到 id 匹配的帧时调用 handler，context 由绑定方给，用来区分对象
  * handler 在 CAN 接收中断里执行：只解析并写自己的缓存，保持简短，禁止调用非 FromISR 的 FreeRTOS 接口 */
 typedef void (*CanRxHandler_t)(void *context, uint16_t id,
                                const uint8_t *data, uint8_t length);
+typedef void (*CanRxExtendedHandler_t)(void *context, uint32_t id,
+                                       const uint8_t *data, uint8_t length);
 
 typedef struct {
     uint16_t id;
     CanRxHandler_t handler;
     void *context;
 } CanRxBinding_t;
+
+typedef struct {
+    uint32_t id;
+    uint32_t id_mask;
+    CanRxExtendedHandler_t handler;
+    void *context;
+} CanRxExtendedBinding_t;
 
 typedef struct {
     FDCAN_HandleTypeDef *can;
@@ -94,11 +105,14 @@ typedef struct {
     uint32_t rx_fifo;
     CanRxBinding_t rx_binding[CAN_RX_BINDING_MAX];
     uint8_t rx_binding_count;
+    CanRxExtendedBinding_t rx_ext_binding[CAN_RX_EXT_BINDING_MAX];
+    uint8_t rx_ext_binding_count;
 } CanInstance_t;
 
 typedef struct {
     FDCAN_HandleTypeDef *can;
-    uint16_t id;
+    uint32_t id;
+    uint8_t extended;
     uint8_t data[CAN_FRAME_DATA_MAX];
     uint8_t length;
 } CanTxFrame_t;
@@ -106,9 +120,14 @@ typedef struct {
 /* 登记接收绑定，表满返回 pdFAIL；应在 CAN 启动之前调用，中断只读不写，不需要加锁 */
 BaseType_t CAN_BindRx(CanInstance_t *instance, uint16_t id,
                       CanRxHandler_t handler, void *context);
+BaseType_t CAN_BindRxExtended(CanInstance_t *instance, uint32_t id,
+                              uint32_t id_mask,
+                              CanRxExtendedHandler_t handler, void *context);
 /* 把一帧分发给 id 匹配的绑定，由 CAN 接收中断调用 */
 void CAN_DispatchRx(const CanInstance_t *instance, uint16_t id,
                     const uint8_t *data, uint8_t length);
+void CAN_DispatchRxExtended(const CanInstance_t *instance, uint32_t id,
+                            const uint8_t *data, uint8_t length);
 
 void CAN_RegisterInstances(CanInstance_t *instances, uint8_t count);
 CanInstance_t *CAN_GetInstances(uint8_t *count);
@@ -119,6 +138,8 @@ void can_filter_init(void);
 void CAN_MonitorPoll(void);
 uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint16_t id,
                          const uint8_t *data, uint32_t len);
+uint8_t fdcanx_send_data_ext(FDCAN_HandleTypeDef *hfdcan, uint32_t id,
+                             const uint8_t *data, uint32_t len);
 
 BaseType_t CANTransmit_QueueInit(void);
 BaseType_t CANTransmit_Enqueue(FDCAN_HandleTypeDef *hcan, uint16_t std_id,
@@ -126,6 +147,13 @@ BaseType_t CANTransmit_Enqueue(FDCAN_HandleTypeDef *hcan, uint16_t std_id,
 BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
                                      uint16_t std_id, const uint8_t *data,
                                      uint8_t len);
+BaseType_t CANTransmit_EnqueueExtendedLength(FDCAN_HandleTypeDef *hcan,
+                                             uint32_t ext_id,
+                                             const uint8_t *data,
+                                             uint8_t len);
+BaseType_t CANTransmit_EnqueueExtended(
+    FDCAN_HandleTypeDef *hcan, uint32_t ext_id,
+    const uint8_t data[CAN_FRAME_DATA_MAX]);
 void CANTransmit_U8(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
                     uint8_t aData[]);
 void CANTransmit_I16(FDCAN_HandleTypeDef *hcan, uint32_t std_id,

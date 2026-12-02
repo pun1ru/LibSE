@@ -3,14 +3,12 @@
 #include <math.h>
 #include <string.h>
 
+#include "algorism.h"
 #include "position_tran.h"
 
 #define IK_MAXN         IK_NUMERIC_MAX_JOINTS
 #define IK_DEG_TO_RAD   (3.14159265358979323846f / 180.0f)
 #define IK_RAD_TO_DEG   (180.0f / 3.14159265358979323846f)
-
-static float Ik_Max(float a, float b) { return a > b ? a : b; }
-static float Ik_Min(float a, float b) { return a < b ? a : b; }
 
 /* 解 A·x = b，A 对称正定（Cholesky）。a 被原地破坏。A 不正定（主元 ≤ 0 或非有限）返回 false */
 static bool Ik_SolveSpd6(float a[6][6], const float b[6], float x[6])
@@ -71,7 +69,7 @@ static float Ik_Norm3(const float *v)
 {
     return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
-
+//默认参数
 void IkNumeric_DefaultParam(IkNumericParam_t *param)
 {
     param->damping = 0.03f;
@@ -91,7 +89,7 @@ static bool Ik_Positive(float v)
 {
     return isfinite(v) && v > 0.0f;
 }
-
+//检查参数合法性
 bool IkNumeric_IsValidParam(const IkNumericParam_t *p)
 {
     return p != NULL && Ik_Positive(p->damping) && Ik_Positive(p->orientation_length_m) &&
@@ -122,46 +120,6 @@ bool IkNumeric_IsValidWeights(const float *weight, uint8_t n)
         sum += weight[i];
     }
     return sum > 0.0f;
-}
-
-void IkNumeric_Frames(const DH_Param_t *table, const float *q_deg, uint8_t n,
-                      float (*frames)[4][4])
-{
-    float link[4][4];
-
-    for (unsigned int k = 0U; k < n; ++k)
-    {
-        DH_Transform(&table[k], q_deg[k], link);
-        if (k == 0U)
-        {
-            memcpy(frames[0], link, sizeof(link));
-        }
-        else
-        {
-            Trans4_Mul(frames[k - 1U], link, frames[k]);   /* 输出与输入不别名 */
-        }
-    }
-}
-
-void IkNumeric_Jacobian(const float (*frames)[4][4], uint8_t n, float jac[6][IK_NUMERIC_MAX_JOINTS])
-{
-    const float (*tool)[4] = frames[n - 1U];
-
-    for (unsigned int i = 0U; i < n; ++i)
-    {
-        const float (*f)[4] = frames[i];
-        const float z[3] = {f[0][2], f[1][2], f[2][2]};
-        const float r[3] = {(float)tool[0][3] - f[0][3],
-                             (float)tool[1][3] - f[1][3],
-                             (float)tool[2][3] - f[2][3]};
-
-        jac[0][i] = z[1] * r[2] - z[2] * r[1];
-        jac[1][i] = z[2] * r[0] - z[0] * r[2];
-        jac[2][i] = z[0] * r[1] - z[1] * r[0];
-        jac[3][i] = z[0];
-        jac[4][i] = z[1];
-        jac[5][i] = z[2];
-    }
 }
 
 void IkNumeric_PoseError(const float current[4][4], const float desired[4][4], float e[6])
@@ -291,7 +249,7 @@ void IkNumeric_Step(const DH_Param_t *table, uint8_t n, const float *q_deg, cons
     float hi[IK_MAXN];//deltaq的上限
     float frames[IK_MAXN][4][4];//基座到连杆系的变换，重复了
     float jac[6][IK_MAXN];//雅可比
-    float e[6];//末端位资误差
+    float e[6];//末端位姿误差
 
     memset(out, 0, sizeof(*out));
     if (table == NULL || q_deg == NULL || target == NULL || q_ref_deg == NULL || limit_min_deg == NULL ||
@@ -308,14 +266,14 @@ void IkNumeric_Step(const DH_Param_t *table, uint8_t n, const float *q_deg, cons
         {
             return;
         }
-        w_inv[i] = 1.0f / Ik_Max((float)weight[i], param->weight_floor);
+        w_inv[i] = 1.0f / FloatMax((float)weight[i], param->weight_floor);
         z[i] = param->nullspace_gain * ((float)q_ref_deg[i] - q) * IK_DEG_TO_RAD;
-        lo[i] = Ik_Min(0.0f, ((float)limit_min_deg[i] - q) * IK_DEG_TO_RAD);
-        hi[i] = Ik_Max(0.0f, ((float)limit_max_deg[i] - q) * IK_DEG_TO_RAD);
+        lo[i] = FloatMin(0.0f, ((float)limit_min_deg[i] - q) * IK_DEG_TO_RAD);
+        hi[i] = FloatMax(0.0f, ((float)limit_max_deg[i] - q) * IK_DEG_TO_RAD);
     }
 
-    IkNumeric_Frames(table, q_deg, n, frames);//冗余计算变换矩阵
-    IkNumeric_Jacobian((const float (*)[4][4])frames, n, jac);//冗余计算雅可比
+    DH_Frames(table, q_deg, n, frames);//冗余计算变换矩阵
+    DH_Jacobian((const float (*)[4][4])frames, n, jac);//冗余计算雅可比
     IkNumeric_PoseError(frames[n - 1U], target, e);//计算位姿误差
     for (unsigned int r = 0U; r < 6U; ++r)
     {
@@ -428,7 +386,7 @@ void IkNumeric_Step(const DH_Param_t *table, uint8_t n, const float *q_deg, cons
 
             for (unsigned int i = 0U; i < n; ++i)
             {
-                task_peak = Ik_Max(task_peak, fabsf(dq_task[i]));
+                task_peak = FloatMax(task_peak, fabsf(dq_task[i]));
             }
             if (task_peak > step)
             {
@@ -442,23 +400,23 @@ void IkNumeric_Step(const DH_Param_t *table, uint8_t n, const float *q_deg, cons
             }
             for (unsigned int i = 0U; i < n; ++i)
             {
-                const float low = Ik_Max(-step, lo[i]);
-                const float high = Ik_Min(step, hi[i]);
+                const float low = FloatMax(-step, lo[i]);
+                const float high = FloatMin(step, hi[i]);
 
                 if (dq_null[i] > 0.0f)
                 {
-                    null_scale = Ik_Min(null_scale, (high - dq_task[i]) / dq_null[i]);
+                    null_scale = FloatMin(null_scale, (high - dq_task[i]) / dq_null[i]);
                 }
                 else if (dq_null[i] < 0.0f)
                 {
-                    null_scale = Ik_Min(null_scale, (low - dq_task[i]) / dq_null[i]);
+                    null_scale = FloatMin(null_scale, (low - dq_task[i]) / dq_null[i]);
                 }
             }
-            null_scale = Ik_Max(0.0f, Ik_Min(1.0f, null_scale));
+            null_scale = FloatMax(0.0f, FloatMin(1.0f, null_scale));
 
             for (unsigned int i = 0U; i < n; ++i)
             {
-                const float dq = Ik_Max(lo[i], Ik_Min(hi[i], dq_task[i] + null_scale * dq_null[i]));
+                const float dq = FloatMax(lo[i], FloatMin(hi[i], dq_task[i] + null_scale * dq_null[i]));
 
                 out->dq_deg[i] = (float)(dq * IK_RAD_TO_DEG);
             }

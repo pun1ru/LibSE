@@ -5,15 +5,6 @@
 
 #include "position_tran.h"
 
-/* DH 末端 -> TCP。TCP 原点位于 W 点沿末端 z 轴反向 0.045 m；
- * x 轴取末端 z 轴，y 轴取 J5 零位方向（末端 y 轴），z 轴由右手系 X×Y 确定。 */
-static const float s_end_to_tcp[4][4] = {
-    {0.0f, 0.0f, -1.0f, 0.0f},
-    {0.0f, 1.0f, 0.0f, 0.0f},
-    {1.0f, 0.0f, 0.0f, -0.045f},
-    {0.0f, 0.0f, 0.0f, 1.0f},
-};
-
 /*--------------------------------------零点标定--------------------------------------*/
 bool Arm_CalibrateZero(Arm_t *arm)
 {
@@ -56,7 +47,7 @@ void Arm_ForwardKinematics(Arm_t *arm)
 {
     DH_ForwardKinematics(arm->config.param.dh, arm->observer.joint_deg, arm->config.param.joint_count,
                          arm->observer.end_to_base);
-    Trans4_Mul(arm->observer.end_to_base, s_end_to_tcp,
+    Trans4_Mul(arm->observer.end_to_base, (const float (*)[4])arm->config.param.end_to_tcp,
                arm->observer.tcp_to_base);
 }
 
@@ -66,28 +57,25 @@ void Arm_ExtractPose(Arm_t *arm)
     float rotation[3][3];
     float euler_rad[ARM_VECTOR_DIM];
 
-    Trans4_GetPos(obs->tcp_to_base, obs->position_m);
+    Trans4_GetPos(obs->tcp_to_base, obs->tcp_position_m);
     Trans4_GetRotation(obs->tcp_to_base, rotation);
     Matrix_ToEuler(rotation, euler_rad);
     for (uint8_t i = 0U; i < ARM_VECTOR_DIM; ++i)
     {
-        obs->euler_deg[i] = euler_rad[i] * MOTOR_RAD_TO_DEG;
+        obs->tcp_euler_deg[i] = euler_rad[i] * MOTOR_RAD_TO_DEG;
     }
-
-    memcpy(obs->tcp_position_m, obs->position_m, sizeof(obs->tcp_position_m));
-    memcpy(obs->tcp_euler_deg, obs->euler_deg, sizeof(obs->tcp_euler_deg));
 }
 
-void Arm_EndPoseToTcp(const float end_pose[4][4], float tcp_pose[4][4])
+void Arm_EndPoseToTcp(const Arm_t *arm, const float end_pose[4][4], float tcp_pose[4][4])
 {
-    Trans4_Mul(end_pose, s_end_to_tcp, tcp_pose);
+    Trans4_Mul(end_pose, arm->config.param.end_to_tcp, tcp_pose);
 }
 
-void Arm_TcpTargetToEnd(const float tcp_target[4][4], float end_target[4][4])
+void Arm_TcpTargetToEnd(const Arm_t *arm, const float tcp_target[4][4], float end_target[4][4])
 {
     float tcp_to_end[4][4];
 
-    Trans4_Inverse(s_end_to_tcp, tcp_to_end);
+    Trans4_Inverse(arm->config.param.end_to_tcp, tcp_to_end);
     Trans4_Mul(tcp_target, tcp_to_end, end_target);
 }
 
@@ -102,7 +90,7 @@ bool Arm_GetIkTargetTcpPose(const Arm_t *arm, float position_m[3], float euler_d
     {
         return false;
     }
-    Trans4_Mul(arm->ik.target, s_end_to_tcp, tcp_target);
+    Trans4_Mul(arm->ik.target, arm->config.param.end_to_tcp, tcp_target);
     Trans4_GetPos(tcp_target, position_m);
     Trans4_GetRotation(tcp_target, rotation);
     Matrix_ToEuler(rotation, euler_rad);

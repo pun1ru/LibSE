@@ -57,12 +57,12 @@ static void DMMotor_SendFromBase(Motor_t *base)
 }
 
 static void DMMotor_FeedbackFromBase(Motor_t *base, const uint8_t *data,
-                                     uint16_t rec_id)
+                                     uint32_t rec_id)
 {
     DMMotor_Feedback((DMMotor_t *)base, data, rec_id);
 }
 
-void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8],uint16_t rec_id)
+void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8],uint32_t rec_id)
 {
     if(rec_id != motor->motor_config.feedback_id ||
        (data[0] & 0x0FU) != (motor->motor_config.motor_id & 0x0FU))

@@ -43,3 +43,44 @@ void DH_ForwardKinematics(const DH_Param_t *table, const float *q_deg,
         memcpy(T, result, sizeof(result));
     }
 }
+
+//逐关节累乘，frames[k] = T_{0,k+1}
+void DH_Frames(const DH_Param_t *table, const float *q_deg, uint8_t n, float (*frames)[4][4])
+{
+    float link[4][4];
+
+    for (unsigned int k = 0U; k < n; ++k)
+    {
+        DH_Transform(&table[k], q_deg[k], link);
+        if (k == 0U)
+        {
+            memcpy(frames[0], link, sizeof(link));
+        }
+        else
+        {
+            Trans4_Mul(frames[k - 1U], link, frames[k]);   /* 输出与输入不别名 */
+        }
+    }
+}
+
+//几何雅可比：线速度行 z × r，角速度行 z
+void DH_Jacobian(const float (*frames)[4][4], uint8_t n, float jac[6][KIN_MAX_JOINTS])
+{
+    const float (*tool)[4] = frames[n - 1U];
+
+    for (unsigned int i = 0U; i < n; ++i)
+    {
+        const float (*f)[4] = frames[i];
+        const float z[3] = {f[0][2], f[1][2], f[2][2]};
+        const float r[3] = {tool[0][3] - f[0][3],
+                            tool[1][3] - f[1][3],
+                            tool[2][3] - f[2][3]};
+
+        jac[0][i] = z[1] * r[2] - z[2] * r[1];
+        jac[1][i] = z[2] * r[0] - z[0] * r[2];
+        jac[2][i] = z[0] * r[1] - z[1] * r[0];
+        jac[3][i] = z[0];
+        jac[4][i] = z[1];
+        jac[5][i] = z[2];
+    }
+}

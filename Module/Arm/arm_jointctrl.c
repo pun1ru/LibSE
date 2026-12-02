@@ -154,7 +154,7 @@ static void Arm_StartTraj(Arm_t *arm)
     float q0[ARM_MAX_JOINTS];
     float qf[ARM_MAX_JOINTS];
     float zero[ARM_MAX_JOINTS] = {0.0f};
-    float duration = arm->config.param.traj_duration_s;
+    float duration = arm->config.param.traj.duration_s;
     uint8_t reject = 0U;
 
     for (uint8_t i = 0U; i < n; ++i)
@@ -162,7 +162,7 @@ static void Arm_StartTraj(Arm_t *arm)
         const ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
         q0[i] = arm->observer.joint_deg[i];
-        qf[i] = q0[i] + (arm->config.param.traj_end_abs_deg[i] - arm->observer.joint_abs_deg[i]);
+        qf[i] = q0[i] + (arm->config.param.traj.end_abs_deg[i] - arm->observer.joint_abs_deg[i]);
         if (!(qf[i] >= ctrl->limit_min_deg && qf[i] <= ctrl->limit_max_deg))
         {
             reject |= (uint8_t)(1U << i);   /* 也挡住 NaN */
@@ -170,7 +170,7 @@ static void Arm_StartTraj(Arm_t *arm)
         else
         {
             /* 三次曲线端点速度 0，峰值 = 1.5 * |位移| / T；T 取各关节所需的最大值，保证同时到达且不超速 */
-            const float vmax = arm->config.param.traj_max_vel_dps[i];
+            const float vmax = arm->config.param.traj.max_vel_dps[i];
             const float h = qf[i] - q0[i];
             const float t_need = (vmax > 0.0f) ? 1.5f * (h < 0.0f ? -h : h) / vmax : 0.0f;
 
@@ -220,7 +220,7 @@ static void Arm_UpdateTrajTarget(Arm_t *arm)
     {
         float q[ARM_MAX_JOINTS];
 
-        tr->t_s += arm->config.param.traj_cycle_s;
+        tr->t_s += arm->config.param.traj.cycle_s;
         TrajJoint_Eval(&tr->traj, tr->t_s, q, NULL, NULL);
         for (uint8_t i = 0U; i < tr->traj.n; ++i)
         {
@@ -235,7 +235,7 @@ static void Arm_UpdateTrajTarget(Arm_t *arm)
 }
 
 /* ARM_TRAJ_CART（左下 + 右中）：进入时以当前 DH 末端位姿建立 IK 目标，之后每个周期把轨迹位姿交给数值 IK。
- * 终点 = traj_cart.end_pose（traj_end_abs_deg 这组关节角的 DH 正解位姿，Arm_Init 时算好）；起点 = 触发时的当前指令位姿（第一次即进入时的位姿）。
+ * 终点 = traj_cart.end_pose（traj.end_abs_deg 这组关节角的 DH 正解位姿，Arm_Init 时算好）；起点 = 触发时的当前指令位姿（第一次即进入时的位姿）。
  * 位置直线 + 姿态 slerp，时间律三次（端点速度 0），总耗时和周期与 ARM_TRAJ 共用 */
 static void Arm_InitTrajCart(Arm_t *arm)
 {
@@ -255,7 +255,7 @@ static void Arm_StartTrajCart(Arm_t *arm)
     ArmTrajCart_t *tc = &arm->traj_cart;
 
     if (!TrajCart_Init(&tc->traj, (const float (*)[4])tc->pose, (const float (*)[4])tc->end_pose,
-                       arm->config.param.traj_duration_s, TRAJ_TIME_CUBIC))
+                       arm->config.param.traj.duration_s, TRAJ_TIME_CUBIC))
     {
         tc->reject = 1U;
         return;
@@ -288,7 +288,7 @@ static void Arm_UpdateTrajCartTarget(Arm_t *arm)
 
     if (tc->running != 0U)
     {
-        tc->t_s += arm->config.param.traj_cycle_s;
+        tc->t_s += arm->config.param.traj.cycle_s;
         TrajCart_Eval(&tc->traj, tc->t_s, NULL, NULL, tc->pose);
         if (tc->t_s >= tc->traj.duration_s)
         {
@@ -395,7 +395,7 @@ static void Arm_UpdateRcIkTarget(Arm_t *arm)
     }
 
     Arm_BuildRcIkPose(arm, tcp_target);
-    Arm_TcpTargetToEnd(tcp_target, end_target);
+    Arm_TcpTargetToEnd(arm, tcp_target, end_target);
     memcpy(arm->ik.target, end_target, sizeof(end_target));
     Arm_StepIk(arm);
 }
@@ -412,7 +412,7 @@ static void Arm_InitRcIkTarget(Arm_t *arm)
     memcpy(arm->ik_rc.target_euler_deg, arm->observer.tcp_euler_deg,
            sizeof(arm->ik_rc.target_euler_deg));
     memcpy(tcp_target, arm->observer.tcp_to_base, sizeof(tcp_target));
-    Arm_TcpTargetToEnd(tcp_target, end_target);
+    Arm_TcpTargetToEnd(arm, tcp_target, end_target);
     if (Arm_SetNumericIkTarget(arm, end_target, NULL) == ARM_IK_OK)
     {
         arm->ik_rc.align_pending = 0U;

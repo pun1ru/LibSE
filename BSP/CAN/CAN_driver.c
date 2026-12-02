@@ -149,12 +149,48 @@ BaseType_t CAN_BindRx(CanInstance_t *instance, uint16_t id,
     return pdPASS;
 }
 
+BaseType_t CAN_BindRxExtended(CanInstance_t *instance, uint32_t id,
+                              uint32_t id_mask,
+                              CanRxExtendedHandler_t handler, void *context)
+{
+    if (instance == NULL || handler == NULL || id_mask == 0U ||
+        id > CAN_EXTENDED_ID_MAX ||
+        instance->rx_ext_binding_count >= CAN_RX_EXT_BINDING_MAX) {
+        return pdFAIL;
+    }
+
+    CanRxExtendedBinding_t *binding =
+        &instance->rx_ext_binding[instance->rx_ext_binding_count];
+    binding->id = id;
+    binding->id_mask = id_mask;
+    binding->handler = handler;
+    binding->context = context;
+    ++instance->rx_ext_binding_count;
+    return pdPASS;
+}
+
 void CAN_DispatchRx(const CanInstance_t *instance, uint16_t id,
                     const uint8_t *data, uint8_t length)
 {
     for (uint8_t i = 0U; i < instance->rx_binding_count; ++i) {
         const CanRxBinding_t *binding = &instance->rx_binding[i];
         if (binding->id == id) {
+            CAN_ISR_STACK_SAMPLE();
+            binding->handler(binding->context, id, data, length);
+        }
+    }
+}
+
+void CAN_DispatchRxExtended(const CanInstance_t *instance, uint32_t id,
+                            const uint8_t *data, uint8_t length)
+{
+    if (instance == NULL) {
+        return;
+    }
+
+    for (uint8_t i = 0U; i < instance->rx_ext_binding_count; ++i) {
+        const CanRxExtendedBinding_t *binding = &instance->rx_ext_binding[i];
+        if ((id & binding->id_mask) == (binding->id & binding->id_mask)) {
             CAN_ISR_STACK_SAMPLE();
             binding->handler(binding->context, id, data, length);
         }
@@ -217,6 +253,21 @@ static HAL_StatusTypeDef CAN_ConfigFilter(const CanInstance_t *instance)
                           FDCAN_FILTER_TO_RXFIFO0 : FDCAN_FILTER_TO_RXFIFO1;
 
     if (HAL_FDCAN_ConfigFilter(instance->can, &filter) != HAL_OK)
+    {
+        return HAL_ERROR;
+    }
+
+    FDCAN_FilterTypeDef extended_filter = {0};
+    extended_filter.IdType = FDCAN_EXTENDED_ID;
+    extended_filter.FilterIndex = 0U;
+    extended_filter.FilterType = FDCAN_FILTER_MASK;
+    extended_filter.FilterID1 = 0U;
+    extended_filter.FilterID2 = 0U;
+    extended_filter.FilterConfig = (instance->rx_fifo == FDCAN_RX_FIFO0) ?
+                                   FDCAN_FILTER_TO_RXFIFO0 :
+                                   FDCAN_FILTER_TO_RXFIFO1;
+
+    if (HAL_FDCAN_ConfigFilter(instance->can, &extended_filter) != HAL_OK)
     {
         return HAL_ERROR;
     }
@@ -538,6 +589,62 @@ uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint16_t id,
     return 0U;
 }
 
+uint8_t fdcanx_send_data_ext(FDCAN_HandleTypeDef *hfdcan, uint32_t id,
+                             const uint8_t *data, uint32_t len)
+{
+    CanInstance_t *instance = CAN_InstanceFor(hfdcan);
+    HAL_StatusTypeDef send_status;
+
+    if (instance != NULL && (id > CAN_EXTENDED_ID_MAX ||
+                             len > CAN_FRAME_DATA_MAX ||
+                             (len != 0U && data == NULL))) {
+        instance->monitor.tx_fail++;
+        instance->monitor.last_fail_id = (uint16_t)id;
+        return 1U;
+    }
+    if (hfdcan == NULL || id > CAN_EXTENDED_ID_MAX ||
+        len > CAN_FRAME_DATA_MAX || (len != 0U && data == NULL)) {
+        return 1U;
+    }
+
+    FDCAN_TxHeaderTypeDef header = {0};
+    header.Identifier = id;
+    header.IdType = FDCAN_EXTENDED_ID;
+    header.TxFrameType = FDCAN_DATA_FRAME;
+    header.DataLength = len;
+    header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+    header.BitRateSwitch = FDCAN_BRS_OFF;
+    header.FDFormat = FDCAN_CLASSIC_CAN;
+    header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+
+    if (instance != NULL && instance->tx_mutex != NULL)
+    {
+        if (xSemaphoreTake(instance->tx_mutex, portMAX_DELAY) != pdTRUE)
+        {
+            instance->monitor.tx_fail++;
+            instance->monitor.last_fail_id = (uint16_t)id;
+            return 1U;
+        }
+    }
+    send_status = HAL_FDCAN_AddMessageToTxFifoQ(
+        hfdcan, &header, (uint8_t *)(uintptr_t)data);
+    if (instance != NULL && instance->tx_mutex != NULL)
+    {
+        xSemaphoreGive(instance->tx_mutex);
+    }
+    if (send_status != HAL_OK) {
+        if (instance != NULL) {
+            instance->monitor.tx_fail++;
+            instance->monitor.last_fail_id = (uint16_t)id;
+        }
+        return 1U;
+    }
+    if (instance != NULL) {
+        instance->monitor.tx_ok++;
+    }
+    return 0U;
+}
+
 BaseType_t CANTransmit_QueueInit(void)
 {
     if (can_registry == NULL || can_registry_count == 0U) {
@@ -582,15 +689,20 @@ static void CANReceive_FromIsr(FDCAN_HandleTypeDef *hcan, uint32_t fifo)
         }
 
         if (instance == NULL ||
-            header.IdType != FDCAN_STANDARD_ID ||
             header.RxFrameType != FDCAN_DATA_FRAME ||
+            header.FDFormat != FDCAN_CLASSIC_CAN ||
             header.DataLength > FDCAN_DLC_BYTES_8) {
             continue;
         }
 
         /* DLC 0 ~ 8 的编码值就等于字节数 */
-        CAN_DispatchRx(instance, (uint16_t)header.Identifier, rx_data,
-                       (uint8_t)header.DataLength);
+        if (header.IdType == FDCAN_STANDARD_ID) {
+            CAN_DispatchRx(instance, (uint16_t)header.Identifier, rx_data,
+                           (uint8_t)header.DataLength);
+        } else if (header.IdType == FDCAN_EXTENDED_ID) {
+            CAN_DispatchRxExtended(instance, header.Identifier, rx_data,
+                                   (uint8_t)header.DataLength);
+        }
 #if CAN_DEBUG_TRACE
         {
             volatile CanDebugIdStat_t *dbg =
@@ -688,6 +800,7 @@ BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
     CanTxFrame_t frame = {0};
     frame.can = hcan;
     frame.id = std_id;
+    frame.extended = 0U;
     frame.length = len;
     if (len != 0U) {
         memcpy(frame.data, data, len);
@@ -708,6 +821,37 @@ BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
     }
 #endif
     return sent;
+}
+
+BaseType_t CANTransmit_EnqueueExtendedLength(FDCAN_HandleTypeDef *hcan,
+                                             uint32_t ext_id,
+                                             const uint8_t *data,
+                                             uint8_t len)
+{
+    QueueHandle_t queue = CANTransmit_QueueFor(hcan);
+
+    if (queue == NULL || ext_id > CAN_EXTENDED_ID_MAX ||
+        len > CAN_FRAME_DATA_MAX || (len != 0U && data == NULL)) {
+        return pdFAIL;
+    }
+
+    CanTxFrame_t frame = {0};
+    frame.can = hcan;
+    frame.id = ext_id;
+    frame.extended = 1U;
+    frame.length = len;
+    if (len != 0U) {
+        memcpy(frame.data, data, len);
+    }
+    return xQueueSend(queue, &frame, 0U);
+}
+
+BaseType_t CANTransmit_EnqueueExtended(
+    FDCAN_HandleTypeDef *hcan, uint32_t ext_id,
+    const uint8_t data[CAN_FRAME_DATA_MAX])
+{
+    return CANTransmit_EnqueueExtendedLength(hcan, ext_id, data,
+                                             CAN_FRAME_DATA_MAX);
 }
 
 BaseType_t CANTransmit_Enqueue(FDCAN_HandleTypeDef *hcan, uint16_t std_id,

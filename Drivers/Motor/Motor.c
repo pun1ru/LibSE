@@ -1,5 +1,7 @@
 #include "Motor.h"
 
+#include <stddef.h>
+
 #include "task.h"
 
 #include "algorism.h"
@@ -69,8 +71,27 @@ static void Motor_OnCanRx(void *context, uint16_t id, const uint8_t *data, uint8
     }
 }
 
+static void Motor_OnCanRxExtended(void *context, uint32_t id,
+                                  const uint8_t *data, uint8_t length)
+{
+    Motor_t *motor = (Motor_t *)context;
+
+    if (length == CAN_FRAME_DATA_MAX)
+    {
+        motor->motorops.getfeedback(motor, data, id);
+    }
+}
+
 bool Motor_BindCan(Motor_t *motor, CanInstance_t *can)
 {
+    if (motor == NULL || can == NULL || motor->motorops.getfeedback == NULL) {
+        return false;
+    }
+    if (motor->feedback_id > CAN_STANDARD_ID_MAX) {
+        return CAN_BindRxExtended(can, motor->feedback_id,
+                                  motor->feedback_id_mask,
+                                  Motor_OnCanRxExtended, motor) == pdPASS;
+    }
     return CAN_BindRx(can, motor->feedback_id, Motor_OnCanRx, motor) == pdPASS;
 }
 
@@ -81,5 +102,6 @@ void Motor_BaseInit(Motor_t *motor, FDCAN_HandleTypeDef *can,
     motor->zero_point = zero_point;
     motor->inverse = inverse;
     motor->gear_ratio = gear_ratio;
+    motor->feedback_id_mask = 0xFFFFFFFFU;
     motor->feedback.status = MOTOR_NO_FEEDBACK;
 }

@@ -59,7 +59,7 @@ static void RMMotor_SendFromBase(Motor_t *base)
 }
 
 static void RMMotor_FeedbackFromBase(Motor_t *base, const uint8_t *data,
-                                     uint16_t rec_id)
+                                     uint32_t rec_id)
 {
     RMMotor_Feedback((RMMotor_t *)base, data, rec_id);
 }
@@ -107,9 +107,9 @@ void RMMotor_Init(RMMotor_t *motor, RMMotorGroup_t *group,
     group->motors[RMMotor_Slot(config->motor_id)] = motor;
 }
 
-void RMMotor_Feedback(RMMotor_t *motor, const uint8_t data[8], uint16_t rec_id)
+void RMMotor_Feedback(RMMotor_t *motor, const uint8_t data[8], uint32_t rec_id)
 {
-    uint16_t feedback_id = motor->motor_config.motor_type == RM_GM6020 ?
+    uint32_t feedback_id = motor->motor_config.motor_type == RM_GM6020 ?
                            (uint16_t)(0x204U + motor->motor_config.motor_id) :
                            (uint16_t)(0x200U + motor->motor_config.motor_id);
     if (rec_id != feedback_id) {

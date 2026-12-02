@@ -85,6 +85,10 @@ float SmoothFilterUpdate(SmoothFilter* filter, float input);
 void AverageFilterInitialize(AverageFilter*filter);
 float AverageFilterUpdate(AverageFilter*filter, float input);
 
+/* 浮点取大/取小 */
+static inline float FloatMax(float a, float b) { return a > b ? a : b; }
+static inline float FloatMin(float a, float b) { return a < b ? a : b; }
+
 
 float AngleLimit(float angle, float limit_min, float limit_max);
 float AbsLimiter(float val, float max);

@@ -40,7 +40,7 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
     {
         return false;
     }
-    if (!(config->param.traj_duration_s > 0.0f) || !(config->param.traj_cycle_s > 0.0f))
+    if (!(config->param.traj.duration_s > 0.0f) || !(config->param.traj.cycle_s > 0.0f))
     {
         return false;   /* 也挡住 NaN */
     }
@@ -53,9 +53,9 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
     }
     arm->config = *config;
     /* 理论目标位姿：测试终点关节角按 DH 表正解，存下来供调试观察，触发时直接用 */
-    DH_ForwardKinematics(config->param.dh, config->param.traj_end_abs_deg, n,
+    DH_ForwardKinematics(config->param.dh, config->param.traj.end_abs_deg, n,
                          arm->traj_cart.end_pose);
-    Arm_EndPoseToTcp((const float (*)[4])arm->traj_cart.end_pose, arm->traj_cart.end_tcp_pose);
+    Arm_EndPoseToTcp(arm, (const float (*)[4])arm->traj_cart.end_pose, arm->traj_cart.end_tcp_pose);
     arm->ik_topology = IkAnalytic_Detect(config->param.dh, n);
     arm->state = config->state.init_state;
     arm->ik_type = ARM_IK_TYPE_NUMERIC;

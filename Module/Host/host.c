@@ -316,12 +316,12 @@ static void Host_PackArmPosture(Host_t *host, uint8_t *payload)
     }
     payload[HOST_POSTURE_OFFSET_FLAGS] = flags;
     Host_PutFloat(payload + HOST_POSTURE_OFFSET_PSI, psi_deg);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_X, arm->observer.position_m[0]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_Y, arm->observer.position_m[1]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_Z, arm->observer.position_m[2]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_ROLL, arm->observer.euler_deg[0]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_PITCH, arm->observer.euler_deg[1]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_YAW, arm->observer.euler_deg[2]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_X, arm->observer.tcp_position_m[0]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_Y, arm->observer.tcp_position_m[1]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_Z, arm->observer.tcp_position_m[2]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_ROLL, arm->observer.tcp_euler_deg[0]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_PITCH, arm->observer.tcp_euler_deg[1]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_YAW, arm->observer.tcp_euler_deg[2]);
     payload[HOST_POSTURE_OFFSET_TARGET_VALID] = target_valid ? 1U : 0U;
     if (target_valid)
     {
