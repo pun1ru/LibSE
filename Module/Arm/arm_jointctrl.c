@@ -51,6 +51,20 @@ static float Arm_AddGravity(Arm_t *arm, uint8_t joint, float pid_output)
 }
 #endif
 
+#if ARM_FRICTION_OUTPUT
+/* 闭环关节的最终输出再叠加摩擦前馈（已按 joint_mask 屏蔽，符号由 omega 决定，这里不再乘）
+ * 与重力一样不单独限幅，叠加后由调用方统一做总力矩限幅 */
+static float Arm_AddFriction(Arm_t *arm, uint8_t joint, float output)
+{
+    if (arm->config.param.friction.enable == 0U)
+    {
+        return output;
+    }
+    arm->friction.output_active = 1U;
+    return output + arm->friction.torque_cmd[joint];
+}
+#endif
+
 /* 进使能态的第一次控制前调用：锁存当前圈的多圈限位，再把目标对齐当前多圈关节角，PID 清零
  * 本次使能期间一直使用这组限位，跨圈后也不会重新映射到另一圈
  * 观测角在限位内时目标就等于观测角；不在限位内时截到最近边界 */
@@ -743,6 +757,12 @@ void Arm_JointControl(Arm_t *arm)
         if (!position_mode)
         {
             ctrl->output = Arm_AddGravity(arm, i, ctrl->output);
+        }
+#endif
+#if ARM_FRICTION_OUTPUT
+        if (!position_mode)
+        {
+            ctrl->output = Arm_AddFriction(arm, i, ctrl->output);
         }
 #endif
         if (!position_mode)

@@ -18,9 +18,14 @@
 #define ARM_MAX_JOINTS    KIN_MAX_JOINTS    /* 7 */
 #define ARM_MIN_JOINTS    KIN_MIN_JOINTS    /* 6 */
 #define ARM_VECTOR_DIM    3U    /* 位置、欧拉角的分量数 */
+#define ARM_OMEGA_DIFF_CYCLES  10U
 //重力前馈开关 0为只计算不输出，1为输出
 #ifndef ARM_GRAVITY_OUTPUT
 #define ARM_GRAVITY_OUTPUT  1
+#endif
+//摩擦前馈开关 0为只计算不输出，1为输出
+#ifndef ARM_FRICTION_OUTPUT
+#define ARM_FRICTION_OUTPUT  1
 #endif
 
 /*--------------------------------------状态机--------------------------------------*/
@@ -46,7 +51,7 @@ typedef enum {
 
 //遥控器要改成归一化 待办
 #define ARM_TEST_CH1_DEADBAND             20
-#define ARM_TEST_TARGET_MAX_STEP_DEG      0.02f
+#define ARM_TEST_TARGET_MAX_STEP_DEG      0.04f
 #define ARM_TEST_CH4_SWITCH_THRESHOLD     500
 #define ARM_TEST_CH4_RELEASE_THRESHOLD    300
 
@@ -138,6 +143,18 @@ typedef struct {
 } ArmTrajParam_t;
 
 
+/* 摩擦补偿参数：tau = Fc * SignSmooth(omega, smooth) + Fv * omega，omega 取电机角速度（与 ctrl->output 同方向）
+ * 辨识口径见 Host/logs/friction_fit：Fc 单位 N*m，Fv 单位 N*m/(deg/s)
+ * 注意结构体整体清零时 joint_mask = 0 = 全部不补偿 */
+typedef struct {
+    uint8_t enable;                             /* 0：不计算，摩擦力矩恒为 0 */
+    uint8_t joint_mask;                         /* bit i = 1：J_i 叠加摩擦前馈 */
+    float coulomb_nm[ARM_MAX_JOINTS];           /* 库仑摩擦系数 Fc，N*m */
+    float viscous_nm_per_dps[ARM_MAX_JOINTS];   /* 粘滞摩擦系数 Fv，N*m/(deg/s) */
+    float smooth_dps[ARM_MAX_JOINTS];           /* 平滑 sign 的过渡宽度 eps，deg/s；<=0 退化为硬符号 */
+    float speed_filter_alpha[ARM_MAX_JOINTS];   /* 速度一阶低通旧值权重 [0,1)；0 表示不滤波 */
+} ArmFrictionParam_t;
+
 //direction与Motor_t.inverse ：direction只管观测角的正负，inverse 只管力矩指令的正负
 //好像可以综合电机编码器和力矩方向应该固定的
 typedef struct {
@@ -151,6 +168,7 @@ typedef struct {
     ArmJointGain_t speed_gain[ARM_MAX_JOINTS]; //速度环pid参数，deg/s -> N*m；total_output_max 不使用，总限幅仍取 gain[].total_output_max
     float speed_target_dps[ARM_MAX_JOINTS]; //ARM_SPD_TEST 匀速目标幅值 deg/s，方向由 CH1 正负决定
     ArmJointGain_t gain[ARM_MAX_JOINTS];    //pid参数
+    ArmFrictionParam_t friction;            //摩擦补偿参数
     ArmGravityParam_t gravity;              //重力补偿参数
     ArmIkParam_t ik;                        //IK参数
     ArmTrajParam_t traj;                    //轨迹规划参数
@@ -172,7 +190,8 @@ typedef struct {
     float tcp_to_base[4][4];                            /* TCP 到基座的齐次变换*/
     float tcp_position_m[ARM_VECTOR_DIM];               /* TCP 在基座系下的位置 [x, y, z] */
     float tcp_euler_deg[ARM_VECTOR_DIM];                /* TCP 姿态 [roll, pitch, yaw]，Z-Y-X 顺序 */
-    float motor_omega_dps[ARM_MAX_JOINTS];             /* 电机角速度 deg/s，方向与 motor_deg 一致，速度环反馈用 */
+    float motor_omega_dps[ARM_MAX_JOINTS];             /* 电机多圈角 10 周期差分后低通速度，deg/s，方向与 motor_deg 一致 */
+    float joint_omega_dps[ARM_MAX_JOINTS];             /* 关节角速度，差速腕已按 J5 = J4 + J5 合成 */
 } ArmObserver_t;
 
 /*--------------------------------------控制层--------------------------------------*/
@@ -198,6 +217,21 @@ typedef struct {
     uint8_t model_valid;
     uint8_t output_active;                  /* 本周期是否真的把 torque_cmd 加进了输出，0 = 只计算没输出 */
 } ArmGravityState_t;
+
+/* 摩擦补偿运行状态，每个 Arm_Run 刷新，与重力前馈同样的叠加逻辑（总力矩限幅在叠加之后统一做） */
+typedef struct {
+    float torque_cmd[ARM_MAX_JOINTS];   /* 摩擦前馈力矩 N*m，已按 joint_mask 屏蔽；未使能 / 非有限值时为 0 */
+    uint8_t output_active;              /* 本周期是否真的把 torque_cmd 加进了输出，0 = 只计算没输出 */
+} ArmFrictionState_t;
+
+/* 每关节多圈角差速状态；每满 ARM_OMEGA_DIFF_CYCLES 个控制周期更新一次速度 */
+typedef struct {
+    float last_deg;
+    float filtered_omega_dps;
+    uint8_t count;
+    uint8_t ready;
+    uint8_t filter_ready;
+} ArmOmegaDiffState_t;
 
 /* 逆解运行状态。NUMERIC 每周期推进一个微分步；ANALYTIC 在设置目标时一次求出全部关节角。
  * 单关节目标、切换状态、停止 HOST 控制都会把 active 清零。 */
@@ -299,6 +333,8 @@ typedef struct {
     IkTopology_t ik_topology;                   //构型
     ArmJointCtrl_t joint_ctrl[ARM_MAX_JOINTS];
     ArmGravityState_t gravity;
+    ArmFrictionState_t friction;
+    ArmOmegaDiffState_t omega_diff[ARM_MAX_JOINTS];
     ArmHost_t host;
     ArmTest_t test;
     ArmSpdTest_t spd_test;
@@ -351,5 +387,11 @@ void Arm_StopHostControl(Arm_t *arm);
 void Arm_GravityUpdate(Arm_t *arm);
 /* 把 torque_cmd 清零，退出控制或关闭补偿时用 */
 void Arm_GravityClear(Arm_t *arm);
+
+/* 摩擦补偿，Arm_Run 在重力补偿之后每周期调用：tau = Fc*SignSmooth(omega) + Fv*omega，omega 为各关节电机角速度
+ * 未使能 / 掩码关闭 / 结果非有限值时该轴为 0，不会残留上一周期的值 */
+void Arm_FrictionUpdate(Arm_t *arm);
+/* 把摩擦 torque_cmd 清零，退出控制或关闭补偿时用 */
+void Arm_FrictionClear(Arm_t *arm);
 
 #endif

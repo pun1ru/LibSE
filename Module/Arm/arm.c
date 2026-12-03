@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "algorism.h"
+
 #include "arm_ik.h"
 #include "arm_jointctrl.h"
 #include "arm_kinematics.h"
@@ -293,6 +295,7 @@ void Arm_StopHostControl(Arm_t *arm)
     /* 只清上一周期已算好的前馈指令；Arm_Run 每周期都会重算，所以 HOST 下重力前馈会在下个周期恢复，
      * 要让它真正停掉靠切 ARM_PROTECTED（走零指令路径）或关闭 gravity.enable / 编译开关 */
     Arm_GravityClear(arm);
+    Arm_FrictionClear(arm);
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         arm->joint_ctrl[i].output = 0.0f;
@@ -321,6 +324,38 @@ void Arm_GravityUpdate(Arm_t *arm)
                                arm->config.param.gravity.joint_mask, gravity->torque_cmd);
 }
 
+/*--------------------------------------摩擦补偿--------------------------------------*/
+void Arm_FrictionClear(Arm_t *arm)
+{
+    memset(arm->friction.torque_cmd, 0, sizeof(arm->friction.torque_cmd));
+    arm->friction.output_active = 0U;
+}
+
+void Arm_FrictionUpdate(Arm_t *arm)
+{
+    const ArmFrictionParam_t *param = &arm->config.param.friction;
+    ArmFrictionState_t *friction = &arm->friction;
+
+    Arm_FrictionClear(arm);
+    if (param->enable == 0U)
+    {
+        return;
+    }
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+    {
+        if (((param->joint_mask >> i) & 1U) == 0U)
+        {
+            continue;
+        }
+        const float omega = arm->observer.motor_omega_dps[i];
+        const float tau = param->coulomb_nm[i] * SignSmooth(omega, param->smooth_dps[i]) +
+                          param->viscous_nm_per_dps[i] * omega;
+
+        /* 非有限值（速度反馈异常）不输出 */
+        friction->torque_cmd[i] = ((tau - tau) == 0.0f) ? tau : 0.0f;
+    }
+}
+
 void Arm_Run(Arm_t *arm)
 {
     /*--------------------------------------观测--------------------------------------*/
@@ -329,6 +364,8 @@ void Arm_Run(Arm_t *arm)
     Arm_ExtractPose(arm);
     /* 重力矩依赖本周期刚更新的关节角，所以放在观测之后、控制之前；只计算，是否输出由 ARM_GRAVITY_OUTPUT 决定 */
     Arm_GravityUpdate(arm);
+    /* 摩擦力矩依赖本周期的电机角速度，同样只计算，是否输出由 ARM_FRICTION_OUTPUT 决定 */
+    Arm_FrictionUpdate(arm);
 
     /*--------------------------------------控制与通信--------------------------------------*/
     Arm_UpdateTarget(arm);

@@ -116,6 +116,20 @@ int Sign(float x){
 }
 
 /**
+ * @brief 代数平滑符号函数 x / sqrt(x^2 + eps^2)
+ * @note  处处连续可导，过零点斜率 1/eps，|x| >> eps 时趋近 ±1；eps<=0 时退化为硬符号 Sign()
+ *        摩擦前馈用它代替 sign(omega)，避免零速附近力矩来回跳变引起抖振
+ */
+float SignSmooth(float x, float eps)
+{
+	if (!(eps > 0.0f))
+	{
+		return (float)Sign(x);
+	}
+	return x / sqrtf(x * x + eps * eps);
+}
+
+/**
  * @brief 最小二乘法
  */
 void leastSquareLinearFit(leastSquareLinear* data)

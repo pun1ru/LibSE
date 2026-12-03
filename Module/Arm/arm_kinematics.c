@@ -5,6 +5,71 @@
 
 #include "position_tran.h"
 
+static void Arm_UpdateMotorOmega(Arm_t *arm, uint8_t joint)
+{
+    ArmOmegaDiffState_t *state = &arm->omega_diff[joint];
+    const Motor_t *motor = arm->config.motor.joint[joint];
+    const float current_deg = arm->observer.motor_deg[joint];
+
+    if (motor->feedback_angle_valid == 0U || !isfinite(current_deg))
+    {
+        state->last_deg = 0.0f;
+        state->filtered_omega_dps = 0.0f;
+        state->count = 0U;
+        state->ready = 0U;
+        state->filter_ready = 0U;
+        arm->observer.motor_omega_dps[joint] = 0.0f;
+        return;
+    }
+
+    if (state->ready == 0U)
+    {
+        state->last_deg = current_deg;
+        state->count = 0U;
+        state->ready = 1U;
+        arm->observer.motor_omega_dps[joint] = 0.0f;
+        return;
+    }
+
+    ++state->count;
+    if (state->count < ARM_OMEGA_DIFF_CYCLES)
+    {
+        return;
+    }
+
+    const float window_s = (float)state->count * arm->config.param.traj.cycle_s;
+    const float raw_velocity_dps = (current_deg - state->last_deg) / window_s;
+    if (isfinite(raw_velocity_dps))
+    {
+        float alpha = arm->config.param.friction.speed_filter_alpha[joint];
+
+        if (!(alpha >= 0.0f && alpha < 1.0f))
+        {
+            alpha = 0.0f;
+        }
+        if (state->filter_ready == 0U)
+        {
+            state->filtered_omega_dps = raw_velocity_dps;
+            state->filter_ready = 1U;
+        }
+        else
+        {
+            state->filtered_omega_dps =
+                alpha * state->filtered_omega_dps +
+                (1.0f - alpha) * raw_velocity_dps;
+        }
+        arm->observer.motor_omega_dps[joint] = state->filtered_omega_dps;
+    }
+    else
+    {
+        state->filtered_omega_dps = 0.0f;
+        state->filter_ready = 0U;
+        arm->observer.motor_omega_dps[joint] = 0.0f;
+    }
+    state->last_deg = current_deg;
+    state->count = 0U;
+}
+
 /*--------------------------------------零点标定--------------------------------------*/
 bool Arm_CalibrateZero(Arm_t *arm)
 {
@@ -41,8 +106,9 @@ void Arm_UpdateJointAngle(Arm_t *arm)
         arm->observer.joint_abs_deg[i] = direction * motor->feedback.abs_angle_deg;
         arm->observer.motor_deg[i] = direction * motor->feedback.multi_angle_deg;
         arm->observer.joint_deg[i] = arm->observer.motor_deg[i];
-        /* 角速度与角度同一个 direction 折算，速度环误差 = 目标 - 它 */
-        arm->observer.motor_omega_dps[i] = direction * motor->feedback.omega_rads * MOTOR_RAD_TO_DEG;
+        /* motor_deg 已按 direction 折算，差速结果直接用于速度环和摩擦前馈 */
+        Arm_UpdateMotorOmega(arm, i);
+        arm->observer.joint_omega_dps[i] = arm->observer.motor_omega_dps[i];
     }
 
     /* Differential wrist: q6 = q5 + q6, using the zeroed and direction-mapped
@@ -56,6 +122,9 @@ void Arm_UpdateJointAngle(Arm_t *arm)
         arm->observer.joint_deg[ARM_J5] =
             arm->observer.joint_deg[ARM_J4] +
             arm->observer.joint_deg[ARM_J5];
+        arm->observer.joint_omega_dps[ARM_J5] =
+            arm->observer.motor_omega_dps[ARM_J4] +
+            arm->observer.motor_omega_dps[ARM_J5];
     }
 }
 

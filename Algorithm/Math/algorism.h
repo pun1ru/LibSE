@@ -95,6 +95,8 @@ float AbsLimiter(float val, float max);
 float DoubleEdgeLimiter(float val, float min, float max);
 float InvSqrt(float x);
 int Sign(float x);
+/* 代数平滑符号：x / sqrt(x^2 + eps^2)，输出连续、范围 (-1, 1)，过零点斜率为 1/eps；eps<=0 时退化为硬符号 */
+float SignSmooth(float x, float eps);
 
 /* 标量卡尔曼滤波器 */
 void ScalarKalmanFilterInit(ScalarKalmanFilter* kf, float Q, float R, float dt);
