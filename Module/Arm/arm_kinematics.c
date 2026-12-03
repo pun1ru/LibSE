@@ -41,6 +41,8 @@ void Arm_UpdateJointAngle(Arm_t *arm)
         arm->observer.joint_abs_deg[i] = direction * motor->feedback.abs_angle_deg;
         arm->observer.motor_deg[i] = direction * motor->feedback.multi_angle_deg;
         arm->observer.joint_deg[i] = arm->observer.motor_deg[i];
+        /* 角速度与角度同一个 direction 折算，速度环误差 = 目标 - 它 */
+        arm->observer.motor_omega_dps[i] = direction * motor->feedback.omega_rads * MOTOR_RAD_TO_DEG;
     }
 
     /* Differential wrist: q6 = q5 + q6, using the zeroed and direction-mapped

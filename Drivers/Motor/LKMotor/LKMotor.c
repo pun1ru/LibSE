@@ -381,7 +381,8 @@ void LKMotor_Feedback(LKMotor_t *motor, const uint8_t data[8], uint32_t rec_id)
         int16_t iq = LKMotor_ReadS16(&data[2]);
         int16_t speed = LKMotor_ReadS16(&data[4]);
         uint16_t encoder = LKMotor_ReadU16(&data[6]);
-        float speed_dps = (float)speed * LK_SPEED_DPS_PER_LSB;
+        /* LK 回包的速度是转子侧转速（减速箱前），除以减速比换算到输出轴 */
+        float speed_dps = (float)speed * LK_SPEED_DPS_PER_LSB / motor->base.gear_ratio;
         feedback->current = (float)iq * lkModelParams[motor->motor_config.model].current_per_lsb;
         feedback->torque_nm = feedback->current * motor->base.torque_constant;
         feedback->velocity_rpm = speed_dps * LK_DPS_TO_RPM;

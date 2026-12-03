@@ -13,13 +13,13 @@ _Static_assert(ARM_GRAVITY_MAX_DOF >= ARM_MAX_JOINTS, "arm_dynamics.h 的工作�
 #define ARM_MASTER_STATE_MASK   (ARM_STATE_BIT(ARM_PROTECTED) | ARM_STATE_BIT(ARM_ENABLE) | \
                                  ARM_STATE_BIT(ARM_FEEDBACK) | ARM_STATE_BIT(ARM_MASTER) | \
                                  ARM_STATE_BIT(ARM_HOST) | ARM_STATE_BIT(ARM_IK) | \
-                                 ARM_STATE_BIT(ARM_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
-                                 ARM_STATE_BIT(ARM_TRAJ_CART))
+                                 ARM_STATE_BIT(ARM_POS_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
+                                 ARM_STATE_BIT(ARM_TRAJ_CART) | ARM_STATE_BIT(ARM_SPD_TEST))
 #define ARM_SERVANT_STATE_MASK  (ARM_STATE_BIT(ARM_PROTECTED) | ARM_STATE_BIT(ARM_ENABLE) | \
                                  ARM_STATE_BIT(ARM_AUTO) | ARM_STATE_BIT(ARM_SERVANT) | \
                                  ARM_STATE_BIT(ARM_HOST) | ARM_STATE_BIT(ARM_IK) | \
-                                 ARM_STATE_BIT(ARM_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
-                                 ARM_STATE_BIT(ARM_TRAJ_CART))
+                                 ARM_STATE_BIT(ARM_POS_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
+                                 ARM_STATE_BIT(ARM_TRAJ_CART) | ARM_STATE_BIT(ARM_SPD_TEST))
 
 /* 目标状态是否属于本机角色的状态集 */
 static bool Arm_StateAllowed(const Arm_t *arm, ArmState_t state)
@@ -62,7 +62,8 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
     /* 无论初始状态是不是使能态，第一次进使能都要先对齐目标、清 PID */
     arm->host.ctrl_align_pending = 1U;
     arm->host.host_align_pending = config->state.init_state == ARM_HOST ? 1U : 0U;
-    arm->test.align_pending = config->state.init_state == ARM_TEST ? 1U : 0U;
+    arm->test.align_pending = config->state.init_state == ARM_POS_TEST ? 1U : 0U;
+    arm->spd_test.align_pending = config->state.init_state == ARM_SPD_TEST ? 1U : 0U;
     arm->ik_rc.align_pending = config->state.init_state == ARM_IK ? 1U : 0U;
     arm->traj.align_pending = config->state.init_state == ARM_TRAJ ? 1U : 0U;
     arm->traj_cart.align_pending = config->state.init_state == ARM_TRAJ_CART ? 1U : 0U;
@@ -79,6 +80,11 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
         /* 增益没填的关节保持全 0，输出恒为 0，即使能后不动 */
         PIDInitialize(&arm->joint_ctrl[i].pid, gain->kp, gain->ki, gain->kd,
                       gain->d_alpha, gain->sum_error_max, gain->output_max);
+        /* 每个关节各有一个速度环，只在 ARM_SPD_TEST 里用；增益没填就恒为 0 输出 */
+        const ArmJointGain_t *sgain = &config->param.speed_gain[i];
+
+        PIDInitialize(&arm->joint_ctrl[i].spd_pid, sgain->kp, sgain->ki, sgain->kd,
+                      sgain->d_alpha, sgain->sum_error_max, sgain->output_max);
     }
     if (config->motor.tcp_motor != NULL &&
         config->periph.can[ARM_J6] != NULL)
@@ -105,9 +111,18 @@ bool Arm_SetState(Arm_t *arm, ArmState_t state)
         /* 进使能态不能沿用上一个状态的目标和积分，下个周期先对齐观测 */
         arm->host.ctrl_align_pending = 1U;
         arm->host.host_align_pending = state == ARM_HOST ? 1U : 0U;
-        arm->test.align_pending = state == ARM_TEST ? 1U : 0U;
+        arm->test.align_pending = state == ARM_POS_TEST ? 1U : 0U;
         arm->ik_rc.align_pending = state == ARM_IK ? 1U : 0U;
-        if (state == ARM_TEST)
+        arm->spd_test.align_pending = state == ARM_SPD_TEST ? 1U : 0U;
+        if (state == ARM_SPD_TEST)
+        {
+            /* 进入后默认被测关节 J0；CH4 要先回到释放区才能切换 */
+            arm->spd_test.selected_joint = 0U;
+            arm->spd_test.ch4_switch_armed = 0U;
+            arm->spd_test.speed_mask = 0U;
+            arm->spd_test.hold_mask = 0U;
+        }
+        if (state == ARM_POS_TEST)
         {
             arm->test.selected_joint = 0U;
             /* Do not change joint until CH4 is released after entering this state. */
@@ -174,6 +189,8 @@ void Arm_SetRcInput(Arm_t *arm, int16_t ch0, int16_t ch1, int16_t ch2,
 
     arm->test.ch1 = ch1;
     arm->test.ch4 = ch4;
+    arm->spd_test.ch1 = ch1;
+    arm->spd_test.ch4 = ch4;
     arm->traj.ch4 = ch4;
     arm->traj_cart.ch4 = ch4;
     arm->ik_rc.ch0 = ch0;

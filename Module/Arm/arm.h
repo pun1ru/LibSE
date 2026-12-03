@@ -38,9 +38,10 @@ typedef enum {
     ARM_SERVANT,        //从机 接收主机遥控
     ARM_HOST,           //上位机模式
     ARM_IK,             //IK模式 用来测试IK，输入位姿
-    ARM_TEST = 8,       //测试模式 测试关节角闭环
+    ARM_POS_TEST = 8,   //角度测试模式 测试关节角闭环
     ARM_TRAJ,           //关节规划测试 测试轨迹规划
-    ARM_TRAJ_CART       //笛卡尔轨迹规划调试 默认位置直线姿态SLERP插值
+    ARM_TRAJ_CART,      //笛卡尔轨迹规划调试 默认位置直线姿态SLERP插值
+    ARM_SPD_TEST        //速度测试模式 被测关节匀速转动，用于摩擦辨识，其余关节角度环保持
 } ArmState_t;
 
 //遥控器要改成归一化 待办
@@ -48,6 +49,11 @@ typedef enum {
 #define ARM_TEST_TARGET_MAX_STEP_DEG      0.02f
 #define ARM_TEST_CH4_SWITCH_THRESHOLD     500
 #define ARM_TEST_CH4_RELEASE_THRESHOLD    300
+
+/* ARM_SPD_TEST：CH1 超过阈值进入速度闭环（正负对应正反转），回到阈值内只剩重力前馈；CH4 边沿循环切换被测关节。
+ * 被测关节距离限位不足 LIMIT_MARGIN_DEG 且仍朝限位方向推杆时，速度环退出，改为在当前电机角上角度环保持。 */
+#define ARM_SPD_TEST_CH1_THRESHOLD        300
+#define ARM_SPD_TEST_LIMIT_MARGIN_DEG     2.0f
 
 /* ARM_IK 遥控器输入：满杆速度 0.05 m/s、5 deg/s，按 2 ms 周期折算为单周期步长。
  * 定位模式 CH1=x、CH2=y、CH3=z；姿态模式 CH0=roll、CH3=pitch、CH2=yaw。 */
@@ -142,6 +148,8 @@ typedef struct {
     uint16_t zero_point[ARM_MAX_JOINTS];    //软件零点
     int8_t direction[ARM_MAX_JOINTS];       //direction 定义的关节正方向和编码器计数方向的关系
     ArmJointLimit_t limit[ARM_MAX_JOINTS];  //单圈绝对限位
+    ArmJointGain_t speed_gain[ARM_MAX_JOINTS]; //速度环pid参数，deg/s -> N*m；total_output_max 不使用，总限幅仍取 gain[].total_output_max
+    float speed_target_dps[ARM_MAX_JOINTS]; //ARM_SPD_TEST 匀速目标幅值 deg/s，方向由 CH1 正负决定
     ArmJointGain_t gain[ARM_MAX_JOINTS];    //pid参数
     ArmGravityParam_t gravity;              //重力补偿参数
     ArmIkParam_t ik;                        //IK参数
@@ -164,6 +172,7 @@ typedef struct {
     float tcp_to_base[4][4];                            /* TCP 到基座的齐次变换*/
     float tcp_position_m[ARM_VECTOR_DIM];               /* TCP 在基座系下的位置 [x, y, z] */
     float tcp_euler_deg[ARM_VECTOR_DIM];                /* TCP 姿态 [roll, pitch, yaw]，Z-Y-X 顺序 */
+    float motor_omega_dps[ARM_MAX_JOINTS];             /* 电机角速度 deg/s，方向与 motor_deg 一致，速度环反馈用 */
 } ArmObserver_t;
 
 /*--------------------------------------控制层--------------------------------------*/
@@ -177,6 +186,8 @@ typedef struct {
     float limit_min_deg;    /* 进使能时锁存的多圈下限 */
     float limit_max_deg;    /* 进使能时锁存的多圈上限 */
     float output;           /* 角度环输出，力矩口径 N*m */
+    PIDStruct spd_pid;      /* 速度环 PID 状态，仅 ARM_SPD_TEST 使用，deg/s -> N*m */
+    float speed_target_dps; /* 速度环目标 deg/s（电机方向），非速度环关节为 0 */
 } ArmJointCtrl_t;
 
 /* 重力补偿运行状态，每个 Arm_Run 在正运动学之后刷新
@@ -220,12 +231,25 @@ typedef struct {
 } ArmHost_t;
 
 typedef struct {
-    uint8_t align_pending;          /* First ARM_TEST cycle aligns targets to feedback. */
+    uint8_t align_pending;          /* First ARM_POS_TEST cycle aligns targets to feedback. */
     uint8_t selected_joint;         /* Joint controlled by CH1. */
     uint8_t ch4_switch_armed;       /* Re-armed after CH4 returns below release threshold. */
     int16_t ch1;
     int16_t ch4;
 } ArmTest_t;
+
+/* ARM_SPD_TEST 运行状态：被测关节走速度环，其余关节在锁存的电机角上走角度环。
+ * speed_mask 与 hold_mask 都为 0 的关节既无速度环也无角度环，只剩重力前馈 */
+typedef struct {
+    uint8_t align_pending;          /* 首次进入时锁存限位、对齐观测并锁存各电机角 */
+    uint8_t selected_joint;         /* 被测关节，CH4 边沿循环切换 */
+    uint8_t ch4_switch_armed;       /* CH4 回到释放区后才允许下一次切换 */
+    uint8_t speed_mask;             /* bit i=1：关节 i 本周期走速度环（至多被测关节一位） */
+    uint8_t hold_mask;              /* bit i=1：关节 i 在 motor_hold_deg 上走角度环 */
+    int16_t ch1;
+    int16_t ch4;
+    float motor_hold_deg[ARM_MAX_JOINTS];   /* 角度环保持的多圈电机角 */
+} ArmSpdTest_t;
 
 /* ARM_TRAJ 运行状态 */
 typedef struct {
@@ -277,6 +301,7 @@ typedef struct {
     ArmGravityState_t gravity;
     ArmHost_t host;
     ArmTest_t test;
+    ArmSpdTest_t spd_test;
     ArmTraj_t traj;
     ArmTrajCart_t traj_cart;
     ArmIkRc_t ik_rc;
@@ -302,9 +327,9 @@ void Arm_Run(Arm_t *arm);
 bool Arm_SetState(Arm_t *arm, ArmState_t state);
 /* Cache the receiver freshness for protocol status reporting. */
 void Arm_SetRcOnline(Arm_t *arm, bool online);
-/* Cache ARM_TEST RC inputs before Arm_Run; target update only consumes these values. */
+/* Cache ARM_POS_TEST RC inputs before Arm_Run; target update only consumes these values. */
 void Arm_SetTestInput(Arm_t *arm, int16_t ch1, int16_t ch4);
-/* Cache all DT7 channels once per control period for ARM_TEST and ARM_IK. */
+/* Cache all DT7 channels once per control period for ARM_POS_TEST and ARM_IK. */
 void Arm_SetRcInput(Arm_t *arm, int16_t ch0, int16_t ch1, int16_t ch2,
                     int16_t ch3, int16_t ch4);
 

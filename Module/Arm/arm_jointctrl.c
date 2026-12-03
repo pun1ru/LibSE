@@ -10,7 +10,7 @@
 #include "position_tran.h"
 
 _Static_assert(ARM_TEST_CH4_RELEASE_THRESHOLD < ARM_TEST_CH4_SWITCH_THRESHOLD,
-               "ARM_TEST CH4 release threshold must be below its switch threshold");
+               "ARM_POS_TEST CH4 release threshold must be below its switch threshold");
 
 static void Arm_UpdateMultiTurnLimit(const Arm_t *arm, uint8_t joint,
                                      ArmJointCtrl_t *ctrl)
@@ -66,6 +66,7 @@ void Arm_AlignJointTarget(Arm_t *arm)
                                              ctrl->limit_max_deg);
         ctrl->output = 0.0f;
         PIDReset(&ctrl->pid);
+        PIDReset(&ctrl->spd_pid);
     }
 }
 
@@ -143,6 +144,113 @@ static void Arm_UpdateTestTarget(Arm_t *arm)
         ctrl->target_deg = DoubleEdgeLimiter(ctrl->target_deg,
                                              ctrl->limit_min_deg,
                                              ctrl->limit_max_deg);
+    }
+}
+
+/* ARM_SPD_TEST 首次进入：锁存限位、对齐观测，并把所有关节锁在当前电机角上走角度环，被测关节 J0 除外 */
+static void Arm_AlignSpdTest(Arm_t *arm)
+{
+    ArmSpdTest_t *st = &arm->spd_test;
+
+    Arm_AlignJointTarget(arm);
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+    {
+        st->motor_hold_deg[i] = arm->observer.motor_deg[i];
+        arm->joint_ctrl[i].speed_target_dps = 0.0f;
+    }
+    st->speed_mask = 0U;
+    st->hold_mask = (uint8_t)(Arm_AllJointsMask(arm) & (uint8_t)~(1U << st->selected_joint));
+}
+
+/* ARM_SPD_TEST 每周期的目标更新：
+ *   CH4 边沿：被测关节循环切换，旧关节在当前电机角上改回角度环保持；
+ *   CH1 超过阈值：被测关节走速度环，目标 = ±speed_target_dps；
+ *   CH1 在阈值内：被测关节不走任何环，只剩重力前馈；
+ *   朝限位推杆且距限位不足 MARGIN：改为在当前电机角上角度环保持，反向推杆可恢复速度环。 */
+static void Arm_UpdateSpdTestTarget(Arm_t *arm)
+{
+    ArmSpdTest_t *st = &arm->spd_test;
+    const uint8_t n = arm->config.param.joint_count;
+    int8_t dir = 0;
+    bool blocked = false;
+
+    if (st->selected_joint >= n)
+    {
+        st->selected_joint = 0U;
+    }
+
+    if (st->ch4 > ARM_TEST_CH4_SWITCH_THRESHOLD)
+    {
+        if (st->ch4_switch_armed != 0U)
+        {
+            const uint8_t old = st->selected_joint;
+            ArmJointCtrl_t *old_ctrl = &arm->joint_ctrl[old];
+
+            /* 旧关节退出速度测试：在当前电机角上改回角度环 */
+            st->motor_hold_deg[old] = arm->observer.motor_deg[old];
+            old_ctrl->target_deg = arm->observer.joint_deg[old];
+            old_ctrl->speed_target_dps = 0.0f;
+            PIDReset(&old_ctrl->pid);
+            PIDReset(&old_ctrl->spd_pid);
+            st->hold_mask |= (uint8_t)(1U << old);
+            st->speed_mask = 0U;
+            st->selected_joint = (uint8_t)((old + 1U) % n);
+            st->ch4_switch_armed = 0U;
+        }
+    }
+    else if (st->ch4 < ARM_TEST_CH4_RELEASE_THRESHOLD)
+    {
+        st->ch4_switch_armed = 1U;
+    }
+
+    {
+        const uint8_t joint = st->selected_joint;
+        const uint8_t bit = (uint8_t)(1U << joint);
+        ArmJointCtrl_t *ctrl = &arm->joint_ctrl[joint];
+        const float joint_deg = arm->observer.joint_deg[joint];
+
+        if (st->ch1 > ARM_SPD_TEST_CH1_THRESHOLD)
+        {
+            dir = 1;
+        }
+        else if (st->ch1 < -ARM_SPD_TEST_CH1_THRESHOLD)
+        {
+            dir = -1;
+        }
+        if ((dir > 0 && joint_deg >= ctrl->limit_max_deg - ARM_SPD_TEST_LIMIT_MARGIN_DEG) ||
+            (dir < 0 && joint_deg <= ctrl->limit_min_deg + ARM_SPD_TEST_LIMIT_MARGIN_DEG))
+        {
+            blocked = true;
+        }
+
+        st->speed_mask = 0U;
+        ctrl->speed_target_dps = 0.0f;
+        if (dir != 0 && !blocked)
+        {
+            st->hold_mask &= (uint8_t)~bit;
+            st->speed_mask = bit;
+            ctrl->speed_target_dps = (dir > 0 ? 1.0f : -1.0f) *
+                                     fabsf(arm->config.param.speed_target_dps[joint]);
+        }
+        else if (blocked)
+        {
+            if ((st->hold_mask & bit) == 0U)
+            {
+                /* 刚碰到限位边缘：锁存当前电机角并清角度环积分 */
+                st->motor_hold_deg[joint] = arm->observer.motor_deg[joint];
+                PIDReset(&ctrl->pid);
+                st->hold_mask |= bit;
+            }
+        }
+        else
+        {
+            st->hold_mask &= (uint8_t)~bit;
+        }
+        if ((st->hold_mask & bit) == 0U)
+        {
+            /* 速度环或自由状态下，关节目标只用于显示，跟随观测 */
+            ctrl->target_deg = joint_deg;
+        }
     }
 }
 
@@ -480,7 +588,7 @@ void Arm_UpdateTarget(Arm_t *arm)
         }
         break;
 
-    case ARM_TEST:
+    case ARM_POS_TEST:
         if (arm->test.align_pending != 0U)
         {
             Arm_AlignJointTarget(arm);
@@ -489,6 +597,25 @@ void Arm_UpdateTarget(Arm_t *arm)
             break;
         }
         Arm_UpdateTestTarget(arm);
+        for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+        {
+            ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
+
+            ctrl->target_deg = DoubleEdgeLimiter(ctrl->target_deg,
+                                                 ctrl->limit_min_deg,
+                                                 ctrl->limit_max_deg);
+        }
+        break;
+
+    case ARM_SPD_TEST:
+        if (arm->spd_test.align_pending != 0U)
+        {
+            Arm_AlignSpdTest(arm);
+            arm->spd_test.align_pending = 0U;
+            arm->host.ctrl_align_pending = 0U;
+            break;
+        }
+        Arm_UpdateSpdTestTarget(arm);
         for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
         {
             ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
@@ -552,8 +679,9 @@ void Arm_UpdateTarget(Arm_t *arm)
 void Arm_JointControl(Arm_t *arm)
 {
     if (arm->state != ARM_ENABLE && arm->state != ARM_HOST &&
-        arm->state != ARM_IK && arm->state != ARM_TEST &&
-        arm->state != ARM_TRAJ && arm->state != ARM_TRAJ_CART)
+        arm->state != ARM_IK && arm->state != ARM_POS_TEST &&
+        arm->state != ARM_TRAJ && arm->state != ARM_TRAJ_CART &&
+        arm->state != ARM_SPD_TEST)
     {
         Arm_SendZeroCommand(arm);
         return;
@@ -561,6 +689,14 @@ void Arm_JointControl(Arm_t *arm)
 
     /* 关节目标换算成电机目标，下面的 PID 全部在电机空间里算 */
     Arm_JointTargetToMotor(arm);
+    if (arm->state == ARM_SPD_TEST)
+    {
+        /* 速度测试里角度环直接在锁存的电机角上算，不经过差速腕的关节 -> 电机换算，避免被测电机动时带动另一个电机反向补偿 */
+        for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+        {
+            arm->joint_ctrl[i].motor_target_deg = arm->spd_test.motor_hold_deg[i];
+        }
+    }
 
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
@@ -568,26 +704,40 @@ void Arm_JointControl(Arm_t *arm)
         Motor_t *motor = arm->config.motor.joint[i];
         const float observed_deg = arm->observer.motor_deg[i];
         const bool position_mode = motor->motorcmd.control_mode == MODE_POSITION;
+        const uint8_t bit = (uint8_t)(1U << i);
+        const bool spd_test = arm->state == ARM_SPD_TEST;
+        const bool speed_loop = spd_test && (arm->spd_test.speed_mask & bit) != 0U;
         const bool closed_loop =
             (arm->state == ARM_ENABLE) || (arm->state == ARM_IK) ||
-            (arm->state == ARM_TEST) || (arm->state == ARM_TRAJ) ||
+            (arm->state == ARM_POS_TEST) || (arm->state == ARM_TRAJ) ||
             (arm->state == ARM_TRAJ_CART) ||
-            ((arm->host.host_closed_loop_mask & (uint8_t)(1U << i)) != 0U);
+            (spd_test && (arm->spd_test.hold_mask & bit) != 0U) ||
+            ((arm->host.host_closed_loop_mask & bit) != 0U);
 
         if (position_mode)
         {
             /* The LK driver owns the position loop; do not stack the Arm PID on it. */
             ctrl->output = 0.0f;
             PIDReset(&ctrl->pid);
+            PIDReset(&ctrl->spd_pid);
+        }
+        else if (speed_loop)
+        {
+            /* 速度环：目标和反馈都在电机方向，输出口径同角度环（N*m），之后叠重力前馈并统一限幅 */
+            ctrl->output = PIDUpdate(&ctrl->spd_pid,
+                                     ctrl->speed_target_dps - arm->observer.motor_omega_dps[i]);
+            PIDReset(&ctrl->pid);
         }
         else if (closed_loop)
         {
             ctrl->output = PIDUpdate(&ctrl->pid, ctrl->motor_target_deg - observed_deg);
+            PIDReset(&ctrl->spd_pid);
         }
         else
         {
             ctrl->output = 0.0f;
             PIDReset(&ctrl->pid);
+            PIDReset(&ctrl->spd_pid);
         }
 #if ARM_GRAVITY_OUTPUT
         if (!position_mode)
@@ -684,8 +834,8 @@ void Arm_SendJointCommand(Arm_t *arm)
     {
         const bool active =
             arm->state == ARM_ENABLE || arm->state == ARM_IK ||
-            arm->state == ARM_TEST || arm->state == ARM_TRAJ ||
-            arm->state == ARM_TRAJ_CART ||
+            arm->state == ARM_POS_TEST || arm->state == ARM_TRAJ ||
+            arm->state == ARM_TRAJ_CART || arm->state == ARM_SPD_TEST ||
             (arm->state == ARM_HOST &&
              (arm->host.host_closed_loop_mask & (uint8_t)(1U << i)) != 0U);
 
