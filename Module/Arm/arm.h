@@ -114,6 +114,7 @@ typedef struct {
 typedef struct {
     float min_deg;
     float max_deg;
+    float max_vel_dps;      /* 关节目标指令最大角速度（deg/s）；<= 0 表示不限速 */
 } ArmJointLimit_t;
 
 typedef struct {
@@ -134,14 +135,26 @@ typedef struct {
 /* 轨迹规划参数，ARM_TRAJ / ARM_TRAJ_CART 共用 */
 typedef struct {
     float duration_s;                       /* ARM_TRAJ 最小总耗时 T（秒），所有关节共用；峰值速度 = 1.5 * 该关节位移 / T，必须 > 0。
-                                             * 实际 T = max(该值, 各关节 1.5 * |位移| / max_vel_dps)，只对关节规划生效 */
-    float max_vel_dps[ARM_MAX_JOINTS];      /* ARM_TRAJ 各关节最大角速度（deg/s）；<= 0 表示该关节不限速 */
+                                             * 实际 T = max(该值, 各关节 1.5 * |位移| / limit[].max_vel_dps)，只对关节规划生效 */
     float cycle_s;                          /* ARM_TRAJ 每次更新推进的时间（秒），必须与 Arm 任务周期一致，必须 > 0 */
     float end_abs_deg[ARM_MAX_JOINTS];      /* ARM_TRAJ / ARM_TRAJ_CART 的测试终点，按 J0..J(n-1) 顺序，单位 deg，
                                              * 按单圈绝对角解释；映射到当前圈 = 当前多圈角 + (终点绝对角 - 当前绝对角)。
                                              * 笛卡尔终点位姿由它按 DH 表正解得到 */
 } ArmTrajParam_t;
 
+
+/* 夹爪参数（tcp_motor），力矩口径 N*m，在 module_init.c 里配置；结构体整体清零时各时间为 0，状态机不会动作 */
+typedef struct {
+    float grasp_torque_nm;      /* 抓取中目标力矩（正） */
+    float hold_torque_nm;       /* 抓取成功后的保持力矩（正） */
+    float release_torque_nm;    /* 松开力矩幅值，实际输出 -release_torque_nm */
+    float stall_speed_dps;      /* 目标（堵转）速度阈值，|omega| 小于它算堵转，deg/s */
+    float range_min_deg;        /* 目标区间：夹爪电机多圈角下限，deg */
+    float range_max_deg;        /* 目标区间上限，deg */
+    float stall_time_s;         /* 持续时间：堵转（或丢失）需持续多久才判定 */
+    float grasp_timeout_s;      /* 抓取中最长等待时间，超时回松开 */
+    float cycle_s;              /* 状态机更新周期，必须与 Arm 任务周期一致 */
+} ArmGripperParam_t;
 
 /* 摩擦补偿参数：tau = Fc * SignSmooth(omega, smooth) + Fv * omega，omega 取电机角速度（与 ctrl->output 同方向）
  * 辨识口径见 Host/logs/friction_fit：Fc 单位 N*m，Fv 单位 N*m/(deg/s)
@@ -169,6 +182,7 @@ typedef struct {
     float speed_target_dps[ARM_MAX_JOINTS]; //ARM_SPD_TEST 匀速目标幅值 deg/s，方向由 CH1 正负决定
     ArmJointGain_t gain[ARM_MAX_JOINTS];    //pid参数
     ArmFrictionParam_t friction;            //摩擦补偿参数
+    ArmGripperParam_t gripper;              //夹爪状态机参数
     ArmGravityParam_t gravity;              //重力补偿参数
     ArmIkParam_t ik;                        //IK参数
     ArmTrajParam_t traj;                    //轨迹规划参数
@@ -201,12 +215,13 @@ typedef struct {
 typedef struct {
     PIDStruct pid;          /* 角度环 PID 状态 */
     float target_deg;       /* 多圈关节目标角，使能时持续跟踪观测并限制在入场锁存区间 */
-    float motor_target_deg; /* 多圈电机目标角，由 Arm_JointTargetToMotor 从 target_deg 换算，PID 与位置指令用 */
+    float motor_target_deg; /* 多圈电机目标角，由 Arm_JointTargetToMotor 从 target_cmd_deg 换算，PID 与位置指令用 */
     float limit_min_deg;    /* 进使能时锁存的多圈下限 */
     float limit_max_deg;    /* 进使能时锁存的多圈上限 */
     float output;           /* 角度环输出，力矩口径 N*m */
     PIDStruct spd_pid;      /* 速度环 PID 状态，仅 ARM_SPD_TEST 使用，deg/s -> N*m */
     float speed_target_dps; /* 速度环目标 deg/s（电机方向），非速度环关节为 0 */
+    float target_cmd_deg;   /* 经单周期关节转速限制后真正下发到电机链路的目标角 */
 } ArmJointCtrl_t;
 
 /* 重力补偿运行状态，每个 Arm_Run 在正运动学之后刷新
@@ -268,6 +283,7 @@ typedef struct {
     uint8_t align_pending;          /* First ARM_POS_TEST cycle aligns targets to feedback. */
     uint8_t selected_joint;         /* Joint controlled by CH1. */
     uint8_t ch4_switch_armed;       /* Re-armed after CH4 returns below release threshold. */
+    uint8_t ch4_gripper_armed;      /* 反向 CH4 触发夹爪：回到反向释放区后才允许下一次 */
     int16_t ch1;
     int16_t ch4;
 } ArmTest_t;
@@ -325,15 +341,36 @@ typedef struct {
     float target_euler_deg[ARM_VECTOR_DIM];
 } ArmIkRc_t;//答辩得改
 
+/*--------------------------------------夹爪--------------------------------------*/
+typedef enum {
+    ARM_GRIPPER_RELEASED = 0,   //松开：输出负力矩
+    ARM_GRIPPER_GRASPING,       //抓取中：输出正力矩，等待到位区间内堵转
+    ARM_GRIPPER_HELD            //抓取成功：保持抓取力矩
+} ArmGripperState_t;
+
+typedef struct {
+    ArmGripperState_t state;
+    uint8_t grasp_request;      /* 上层置位，Arm_GripperUpdate 消费 */
+    uint8_t release_request;
+    uint8_t in_range;           /* 本周期是否在目标区间内 */
+    uint32_t stall_cycles;      /* 区间内堵转连续周期数 */
+    uint32_t lost_cycles;       /* 区间外堵转 / 保持中失稳连续周期数 */
+    uint32_t grasp_cycles;      /* 抓取中已用周期数 */
+    float angle_deg;            /* 夹爪电机多圈角 */
+    float omega_dps;            /* 夹爪电机角速度 */
+    float torque_cmd;           /* 本周期输出力矩 N*m，由发送层写入电机 */
+} ArmGripper_t;
+
 typedef struct {
     ArmConfig_t config;                         //初始化参数
     ArmState_t state;                           //内部状态机
     ArmObserver_t observer;                     //观测
     ArmIkType_t ik_type;                        //IK：解析/数值
     IkTopology_t ik_topology;                   //构型
-    ArmJointCtrl_t joint_ctrl[ARM_MAX_JOINTS];
+    ArmJointCtrl_t joint_ctrl[ARM_MAX_JOINTS];  //关节控制
     ArmGravityState_t gravity;
     ArmFrictionState_t friction;
+    ArmGripper_t gripper;                       //夹爪状态机
     ArmOmegaDiffState_t omega_diff[ARM_MAX_JOINTS];
     ArmHost_t host;
     ArmTest_t test;
@@ -393,5 +430,17 @@ void Arm_GravityClear(Arm_t *arm);
 void Arm_FrictionUpdate(Arm_t *arm);
 /* 把摩擦 torque_cmd 清零，退出控制或关闭补偿时用 */
 void Arm_FrictionClear(Arm_t *arm);
+
+/* 夹爪状态机（松开 / 抓取中 / 抓取成功），Arm_Run 在摩擦补偿之后每周期调用，用 tcp_motor 的反馈：
+ *   松开：输出 -release_torque；上层请求抓取 -> 抓取中
+ *   抓取中：输出 +grasp_torque；角度在 [range_min, range_max] 内且 |omega| < stall_speed 持续 stall_time -> 抓取成功；
+ *           在区间外堵转持续 stall_time，或超过 grasp_timeout 仍未成功 -> 回松开
+ *   抓取成功：输出 +hold_torque；堵转条件持续丢失 stall_time -> 回松开
+ * ARM_PROTECTED、无 tcp_motor 或反馈异常时回松开并输出零力矩。力矩方向随电机方向，实机标定后调符号 */
+void Arm_GripperInit(Arm_t *arm);
+void Arm_GripperUpdate(Arm_t *arm);
+void Arm_GripperClear(Arm_t *arm);
+void Arm_GripperGrasp(Arm_t *arm);      /* 请求抓取，仅松开状态下生效 */
+void Arm_GripperRelease(Arm_t *arm);    /* 请求松开，任何状态都生效 */
 
 #endif

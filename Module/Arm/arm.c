@@ -1,5 +1,6 @@
 #include "arm.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "algorism.h"
@@ -94,6 +95,8 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
         (void)Motor_BindCan(config->motor.tcp_motor,
                             config->periph.can[ARM_J6]);
     }
+    /* 夹爪参数取 arm.h 里的默认宏，初始松开；必须在 memset 之后 */
+    Arm_GripperInit(arm);
     return true;
 }
 
@@ -129,6 +132,7 @@ bool Arm_SetState(Arm_t *arm, ArmState_t state)
             arm->test.selected_joint = 0U;
             /* Do not change joint until CH4 is released after entering this state. */
             arm->test.ch4_switch_armed = 0U;
+            arm->test.ch4_gripper_armed = 0U;
         }
         if (state == ARM_IK)
         {
@@ -356,6 +360,131 @@ void Arm_FrictionUpdate(Arm_t *arm)
     }
 }
 
+/*--------------------------------------夹爪--------------------------------------*/
+void Arm_GripperInit(Arm_t *arm)
+{
+    /* 参数在 arm->config.param.gripper（module_init.c 配置），这里只清运行状态，初始松开 */
+    memset(&arm->gripper, 0, sizeof(arm->gripper));
+    arm->gripper.state = ARM_GRIPPER_RELEASED;
+}
+
+void Arm_GripperClear(Arm_t *arm)
+{
+    ArmGripper_t *gripper = &arm->gripper;
+
+    gripper->state = ARM_GRIPPER_RELEASED;
+    gripper->grasp_request = 0U;
+    gripper->release_request = 0U;
+    gripper->in_range = 0U;
+    gripper->stall_cycles = 0U;
+    gripper->lost_cycles = 0U;
+    gripper->grasp_cycles = 0U;
+    gripper->torque_cmd = 0.0f;
+}
+
+void Arm_GripperGrasp(Arm_t *arm)
+{
+    if (arm != NULL)
+    {
+        arm->gripper.grasp_request = 1U;
+    }
+}
+
+void Arm_GripperRelease(Arm_t *arm)
+{
+    if (arm != NULL)
+    {
+        arm->gripper.release_request = 1U;
+    }
+}
+
+void Arm_GripperUpdate(Arm_t *arm)
+{
+    ArmGripper_t *gripper = &arm->gripper;
+    const ArmGripperParam_t *param = &arm->config.param.gripper;
+    const Motor_t *motor = arm->config.motor.tcp_motor;
+
+    /* 保护态 / 无夹爪电机 / 周期未配置 / 电机无反馈：回松开、零力矩，不残留请求和计数 */
+    if (motor == NULL || !(param->cycle_s > 0.0f) || arm->state == ARM_PROTECTED || motor->feedback.status == MOTOR_NO_FEEDBACK ||
+        motor->feedback.status == MOTOR_COMM_LOST)
+    {
+        Arm_GripperClear(arm);
+        return;
+    }
+
+    gripper->angle_deg = motor->feedback.multi_angle_deg;
+    gripper->omega_dps = motor->feedback.omega_rads * MOTOR_RAD_TO_DEG;
+    /* 非有限值（反馈异常）按松开处理 */
+    if (((gripper->angle_deg - gripper->angle_deg) != 0.0f) ||
+        ((gripper->omega_dps - gripper->omega_dps) != 0.0f))
+    {
+        Arm_GripperClear(arm);
+        return;
+    }
+
+    const bool in_range = gripper->angle_deg >= param->range_min_deg &&
+                          gripper->angle_deg <= param->range_max_deg;
+    const bool slow = fabsf(gripper->omega_dps) < param->stall_speed_dps;
+    const uint32_t need_cycles = (uint32_t)(param->stall_time_s / param->cycle_s);
+    const uint32_t timeout_cycles = (uint32_t)(param->grasp_timeout_s / param->cycle_s);
+
+    gripper->in_range = in_range ? 1U : 0U;
+
+    /* 松开请求优先于抓取请求 */
+    if (gripper->release_request != 0U)
+    {
+        gripper->state = ARM_GRIPPER_RELEASED;
+    }
+    else if (gripper->grasp_request != 0U && gripper->state == ARM_GRIPPER_RELEASED)
+    {
+        gripper->state = ARM_GRIPPER_GRASPING;
+        gripper->stall_cycles = 0U;
+        gripper->lost_cycles = 0U;
+        gripper->grasp_cycles = 0U;
+    }
+    gripper->grasp_request = 0U;
+    gripper->release_request = 0U;
+
+    switch (gripper->state)
+    {
+    case ARM_GRIPPER_GRASPING:
+        gripper->grasp_cycles++;
+        gripper->torque_cmd = param->grasp_torque_nm;
+        gripper->stall_cycles = (in_range && slow) ? gripper->stall_cycles + 1U : 0U;
+        /* 区间外堵转：夹到端点或卡死，不是合适的抓取 */
+        gripper->lost_cycles = (!in_range && slow) ? gripper->lost_cycles + 1U : 0U;
+        if (gripper->stall_cycles >= need_cycles)
+        {
+            gripper->state = ARM_GRIPPER_HELD;
+            gripper->lost_cycles = 0U;
+            gripper->torque_cmd = param->hold_torque_nm;
+        }
+        else if (gripper->lost_cycles >= need_cycles || gripper->grasp_cycles >= timeout_cycles)
+        {
+            gripper->state = ARM_GRIPPER_RELEASED;
+            gripper->torque_cmd = -param->release_torque_nm;
+        }
+        break;
+
+    case ARM_GRIPPER_HELD:
+        gripper->torque_cmd = param->hold_torque_nm;
+        /* 保持中堵转条件持续丢失（物体滑脱、夹爪被推开）：回松开 */
+        gripper->lost_cycles = (in_range && slow) ? 0U : gripper->lost_cycles + 1U;
+        if (gripper->lost_cycles >= need_cycles)
+        {
+            gripper->state = ARM_GRIPPER_RELEASED;
+            gripper->torque_cmd = -param->release_torque_nm;
+        }
+        break;
+
+    case ARM_GRIPPER_RELEASED:
+    default:
+        gripper->state = ARM_GRIPPER_RELEASED;
+        gripper->torque_cmd = -param->release_torque_nm;
+        break;
+    }
+}
+
 void Arm_Run(Arm_t *arm)
 {
     /*--------------------------------------观测--------------------------------------*/
@@ -366,6 +495,8 @@ void Arm_Run(Arm_t *arm)
     Arm_GravityUpdate(arm);
     /* 摩擦力矩依赖本周期的电机角速度，同样只计算，是否输出由 ARM_FRICTION_OUTPUT 决定 */
     Arm_FrictionUpdate(arm);
+    /* 夹爪状态机依赖本周期的夹爪电机反馈，只算力矩指令，由发送层写进 tcp_motor */
+    Arm_GripperUpdate(arm);
 
     /*--------------------------------------控制与通信--------------------------------------*/
     Arm_UpdateTarget(arm);

@@ -228,7 +228,7 @@ static void Host_PackJointRecord(const Arm_t *arm, uint8_t joint, uint8_t *out)
     Host_PutFloat(out + HOST_REC_OFFSET_ANGLE, arm->observer.joint_deg[joint]);
     Host_PutFloat(out + HOST_REC_OFFSET_VELOCITY, arm->observer.joint_omega_dps[joint]);
     Host_PutFloat(out + HOST_REC_OFFSET_TORQUE, feedback->torque_nm * direction);
-    Host_PutFloat(out + HOST_REC_OFFSET_TARGET, arm->joint_ctrl[joint].target_deg);
+    Host_PutFloat(out + HOST_REC_OFFSET_TARGET, arm->joint_ctrl[joint].target_cmd_deg);
     Host_PutFloat(out + HOST_REC_OFFSET_TORQUE_CMD, arm->joint_ctrl[joint].output);
     Host_PutU16(out + HOST_REC_OFFSET_ENCODER, feedback->encoder);
     out[HOST_REC_OFFSET_STATUS] = (uint8_t)feedback->status;

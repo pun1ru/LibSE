@@ -78,6 +78,7 @@ void Arm_AlignJointTarget(Arm_t *arm)
         ctrl->target_deg = DoubleEdgeLimiter(arm->observer.joint_deg[i],
                                              ctrl->limit_min_deg,
                                              ctrl->limit_max_deg);
+        ctrl->target_cmd_deg = ctrl->target_deg;
         ctrl->output = 0.0f;
         PIDReset(&ctrl->pid);
         PIDReset(&ctrl->spd_pid);
@@ -94,6 +95,7 @@ void Arm_AlignHostTarget(Arm_t *arm)
         ctrl->target_deg = DoubleEdgeLimiter(arm->observer.joint_deg[i],
                                              ctrl->limit_min_deg,
                                              ctrl->limit_max_deg);
+        ctrl->target_cmd_deg = ctrl->target_deg;
         ctrl->output = 0.0f;
         PIDReset(&ctrl->pid);
         arm->host.host_target_deg[i] = ctrl->target_deg;
@@ -107,6 +109,7 @@ void Arm_TrackJointTarget(Arm_t *arm)
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         arm->joint_ctrl[i].target_deg = arm->observer.joint_deg[i];
+        arm->joint_ctrl[i].target_cmd_deg = arm->observer.joint_deg[i];
     }
 }
 
@@ -133,6 +136,28 @@ static void Arm_UpdateTestTarget(Arm_t *arm)
     else if (test->ch4 < ARM_TEST_CH4_RELEASE_THRESHOLD)
     {
         test->ch4_switch_armed = 1U;
+    }
+
+    /* CH4 反向边沿触发夹爪，和切关节的正向 CH4 相反：低于 -SWITCH 触发一次，回到 -RELEASE 以上才重新允许。
+     * 触发是切换：松开 -> 抓取，抓取中 / 抓取成功 -> 松开 */
+    if (test->ch4 < -ARM_TEST_CH4_SWITCH_THRESHOLD)
+    {
+        if (test->ch4_gripper_armed != 0U)
+        {
+            if (arm->gripper.state == ARM_GRIPPER_RELEASED)
+            {
+                Arm_GripperGrasp(arm);
+            }
+            else
+            {
+                Arm_GripperRelease(arm);
+            }
+            test->ch4_gripper_armed = 0U;
+        }
+    }
+    else if (test->ch4 > -ARM_TEST_CH4_RELEASE_THRESHOLD)
+    {
+        test->ch4_gripper_armed = 1U;
     }
 
     if (ch1 > ARM_TEST_CH1_DEADBAND)
@@ -292,7 +317,7 @@ static void Arm_StartTraj(Arm_t *arm)
         else
         {
             /* 三次曲线端点速度 0，峰值 = 1.5 * |位移| / T；T 取各关节所需的最大值，保证同时到达且不超速 */
-            const float vmax = arm->config.param.traj.max_vel_dps[i];
+            const float vmax = arm->config.param.limit[i].max_vel_dps;
             const float h = qf[i] - q0[i];
             const float t_need = (vmax > 0.0f) ? 1.5f * (h < 0.0f ? -h : h) / vmax : 0.0f;
 
@@ -548,6 +573,37 @@ static void Arm_InitRcIkTarget(Arm_t *arm)
  *   TEST：首次进入锁存限位并对齐观测，之后 CH1 增量调整选中关节，CH4 循环切换关节
  *   其他：目标跟随观测
  * 限位不在运行中重算，避免实际角跨圈后整个允许区间跟着跳到下一圈 */
+/* Rate-limit the commanded joint target, not the measured joint velocity. */
+static void Arm_LimitTargetStep(Arm_t *arm)
+{
+    const float cycle_s = arm->config.param.traj.cycle_s;
+
+    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+    {
+        ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
+        const uint8_t bit = (uint8_t)(1U << i);
+        const float vmax = arm->config.param.limit[i].max_vel_dps;
+
+        if (arm->state == ARM_HOST &&
+            (arm->host.host_closed_loop_mask & bit) == 0U)
+        {
+            continue;
+        }
+        if (vmax > 0.0f)
+        {
+            const float max_step_deg = vmax * cycle_s;
+            const float low = ctrl->target_cmd_deg - max_step_deg;
+            const float high = ctrl->target_cmd_deg + max_step_deg;
+
+            ctrl->target_cmd_deg = DoubleEdgeLimiter(ctrl->target_deg, low, high);
+        }
+        else
+        {
+            ctrl->target_cmd_deg = ctrl->target_deg;
+        }
+    }
+}
+
 void Arm_UpdateTarget(Arm_t *arm)
 {
     switch (arm->state)
@@ -680,6 +736,8 @@ void Arm_UpdateTarget(Arm_t *arm)
         Arm_TrackJointTarget(arm);
         break;
     }
+
+    Arm_LimitTargetStep(arm);
 }
 
 /* 统一关节角度环：内部按状态选择闭环关节，不再区分普通控制和 HOST 控制
@@ -847,6 +905,26 @@ void Arm_SendZeroCommand(Arm_t *arm)
     }
 }
 
+/* 夹爪 tcp_motor：指令整体清零后只写状态机算出的力矩（MIT 的 kp/kd 为 0，纯力矩）；保护态力矩为零 */
+static void Arm_SendGripperCommand(Arm_t *arm)
+{
+    Motor_t *tcp = arm->config.motor.tcp_motor;
+
+    if (tcp == NULL || tcp->motorops.sendcommand == NULL)
+    {
+        return;
+    }
+    const ControlMode_t mode = tcp->motorcmd.control_mode;
+
+    memset(&tcp->motorcmd, 0, sizeof(tcp->motorcmd));
+    tcp->motorcmd.control_mode = mode;
+    if (arm->state != ARM_PROTECTED && (mode == MODE_MIT || mode == MODE_TORQUE))
+    {
+        tcp->motorcmd.torque = arm->gripper.torque_cmd;
+    }
+    tcp->motorops.sendcommand(tcp);
+}
+
 void Arm_SendJointCommand(Arm_t *arm)
 {
     /* 先写完所有关节再统一发送：同一 RM 电机组的关节共用一帧，边走边发会带出旧值 */
@@ -870,14 +948,7 @@ void Arm_SendJointCommand(Arm_t *arm)
             motor->motorops.sendcommand(motor);
         }
     }
-    Motor_t *tcp = arm->config.motor.tcp_motor;
-    if (tcp != NULL && tcp->motorops.sendcommand != NULL)
-    {
-        ControlMode_t mode = tcp->motorcmd.control_mode;
-        memset(&tcp->motorcmd, 0, sizeof(tcp->motorcmd));
-        tcp->motorcmd.control_mode = mode;
-        tcp->motorops.sendcommand(tcp);
-    }
+    Arm_SendGripperCommand(arm);
 }
 
 void Arm_SendEnableCommand(Arm_t *arm)
