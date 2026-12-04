@@ -21,7 +21,12 @@ extern "C" {
 
 /* 从 DH 表提取的几何参数。构型确定前没有内容，仅占位 */
 typedef struct {
-    uint8_t reserved;
+    float a2_m;                                 /* 大臂长：DH[2].a */
+    float a3_m;                                 /* 肘偏置：DH[3].a */
+    float d4_m;                                 /* 小臂长：DH[3].d */
+    float l_m;                                  /* 腕心到肘的距离 hypot(a3, d4) */
+    float psi_rad;                              /* 肘偏角 atan2(d4, a3) */
+    float theta_offset_rad[IK_ANALYTIC6_JOINTS];/* 各关节 theta 零位偏置 */
 } IkAnalytic6Param_t;
 
 typedef enum {
