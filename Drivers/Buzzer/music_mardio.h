@@ -18,23 +18,53 @@
 /**
  * @brief 音乐音符
  * @param note     mardio 音高编号 (MIDI音高+2), >=100 为休止符
- * @param dur_ms   持续时间(毫秒)
+ * @param dur_ms   持续时间(毫秒), 仅 div==0 时使用 (旧乐谱的固定时长)
+ * @param div      音符种类: 1=全音符 2=二分 4=四分 8=八分 16=十六分 ...; 0=不用, 改用 dur_ms
+ * @param dot      1=附点音符 (时长x1.5), 仅 div!=0 时有效
+ * @note  旧写法 {note, dur_ms} 不用改, div/dot 默认为 0
+ *        新写法 {note, 0, 8} 表示八分音符, {note, 0, 4, 1} 表示附点四分音符
+ *        div!=0 时时长 = 240000 / (bpm * div) ms, bpm 来自 Song
  */
 typedef struct
 {
     float    note;     // 音高编号
-    uint16_t dur_ms;   // 持续时间(ms)
+    uint16_t dur_ms;   // 持续时间(ms), div==0 时使用
+    uint8_t  div;      // 几分音符, 0=用 dur_ms
+    uint8_t  dot;      // 附点
 } MusicNote;
+
+/**
+ * @brief 歌曲: 速度 + 音符数组
+ * @param bpm    每分钟拍数 (以四分音符为一拍)
+ * @param notes  MusicNote 数组
+ * @param len    数组长度
+ */
+typedef struct
+{
+    uint16_t          bpm;
+    const MusicNote  *notes;
+    uint16_t          len;
+} Song;
+
+/** 由数组直接生成 Song, 例: static const Song s = SONG_INIT(97, haruhikage); */
+#define SONG_INIT(bpm_, arr_)  { (bpm_), (arr_), (uint16_t)(sizeof(arr_) / sizeof((arr_)[0])) }
 
 /**
  * @brief   播放乐谱 (每音独立时长)
  * @param   score   MusicNote 数组
  * @param   len     数组长度
- * @note    使用 Buzzer_Tim/Buzzer_Channel; 未初始化时自动 Buzzer_Init(&htim12, TIM_CHANNEL_2)
+ * @note    使用 Buzzer_Tim/Buzzer_Channel; 未初始化时自动 Buzzer_InitDefault()
  *          休止符: note >= 100 时不响
  *          需在调度器启动后的任务里调用 (内部 vTaskDelay)
  */
 void play_music_notes(const MusicNote* score, int len);
+
+/**
+ * @brief   播放歌曲 (按 bpm 和音符种类计算时长)
+ * @param   song  Song 指针; 其中 div==0 的音符仍用 dur_ms
+ * @note    需在调度器启动后的任务里调用 (内部 vTaskDelay)
+ */
+void play_song(const Song* song);
 
 #endif
 
@@ -61,12 +91,11 @@ void play_music_notes(const MusicNote* score, int len);
 	    {13,150}, {13,150}, {13,150}, {11,150}, {13,150}, {13,150}, {13,150}, {6,150},
 	    {8,150}, {11,150}, {6,150}, {3,150}, {1,150}, {1,150}, {1,150},
 	};
-	static const MusicNote mygo[]={ /* 50ms/note, offset -8, 0 rests */
-	    {8,50}, {8,50}, {8,50}, {8,50}, {6,50}, {6,50}, {4,50}, {4,50},
-	    {4,50}, {4,50}, {6,50}, {6,50}, {8,50}, {8,50}, {8,50}, {9,50},
-	    {8,50}, {8,50}, {6,50}, {6,50}, {6,50}, {92,50}, {92,50}, {92,50},
-	    {92,50},
+	static const MusicNote Haruhikage[]={
+	    {77,0,4}, {75,0,8}, {73,0,4}, {75,0,8},
+	    {77,0,8,1}, {78,0,16}, {77,0,8}, {75,0,4,1},
 	};
+	static const Song Haruhikage_song = SONG_INIT(97, Haruhikage);
 	static const MusicNote battlefiled[]={ /* 150ms/note, offset -8, 0 rests */
 	    {2,150}, {2,150}, {2,150}, {2,150}, {2,150}, {2,150}, {2,150}, {2,150},
 	    {2,150}, {2,150}, {92,150}, {92,150}, {92,150}, {92,150}, {4,150}, {4,150},
@@ -110,6 +139,49 @@ void play_music_notes(const MusicNote* score, int len);
 	    {72,180}, {11,180}, {72,180}, {4,180}, {72,180}, {2,180}, {72,180}, {4,180},
 	    {4,180}, {4,180},
 	};
+	static const Song alone_earth_song = SONG_INIT(97, alone_earth);
+	/* SilhouetteDance: 表中音高 +2 转 mardio 编号 (F4=67), 八分音符约 181ms, 100 为休止 */
+	static const MusicNote SilhouetteDance[]={
+	    {100,0,4},
+	    /* 1 */
+	    {67,0,8}, {70,0,8}, {72,0,8}, {75,0,4}, {67,0,8},
+	    /* 2 */
+	    {70,0,8}, {72,0,8}, {75,0,4}, {67,0,8}, {70,0,8}, {72,0,8}, {75,0,8},
+	    /* 3 */
+	    {72,0,8}, {100,0,8}, {67,0,8}, {70,0,8}, {72,0,8}, {75,0,4}, {72,0,8},
+	    /* 4 */
+	    {75,0,8}, {77,0,8}, {79,0,8}, {78,0,8}, {77,0,8}, {75,0,8},
+	};
+	static const Song SilhouetteDance_song = SONG_INIT(166, SilhouetteDance);
+	/* Clannad: 表中 MIDI 音高 +2 转 mardio 编号 (C4=62), 四分音符 0.6s => 100 bpm */
+	static const MusicNote Clannad[]={
+	    /* 1 */
+	    {59,0,8}, {57,0,8}, {62,0,4}, {62,0,4}, {64,0,4},
+	    /* 2 */
+	    {64,0,4}, {66,0,4}, {62,0,4}, {57,0,4},
+	    /* 3 */
+	    {59,0,8}, {57,0,8}, {62,0,4}, {62,0,4}, {64,0,4},
+	    /* 4 */
+	    {64,0,4}, {66,0,8}, {66,0,8}, {62,0,4},
+	};
+	static const Song Clannad_song = SONG_INIT(100, Clannad);
+	/* sea_bottom: 1=Bb, 4/4, 120bpm; 简谱高八度点 1=Bb4(MIDI70)+2 => 72, 2=74, 3=76, 5=79, 6=81; 100 为休止 */
+	static const MusicNote sea_bottom[]={
+	    /* 0 前奏三拍休止 */
+	    {100,0,4}, {100,0,4}, {100,0,4},
+	    /* 1 */
+	    {72,0,8}, {79,0,16}, {79,0,16}, {74,0,8}, {72,0,16}, {72,0,16},
+	    {76,0,8}, {79,0,16}, {79,0,16}, {81,0,8}, {76,0,16}, {74,0,16},
+	    /* 2 */
+	    {72,0,8}, {76,0,16}, {76,0,16}, {74,0,16}, {72,0,16}, {72,0,16}, {74,0,16},
+	    {76,0,8}, {79,0,8}, {76,0,4},
+	    /* 3 */
+	    {72,0,8}, {79,0,8}, {74,0,8}, {72,0,16}, {72,0,16},
+	    {76,0,16}, {76,0,16}, {79,0,8}, {76,0,8}, {74,0,8},
+	    /* 4 */
+	    {72,0,8}, {76,0,8}, {74,0,8}, {76,0,8}, {72,0,4}, {100,0,8}, {76,0,16}, {79,0,16},
+	};
+	static const Song sea_bottom_song = SONG_INIT(120, sea_bottom);
 	static const MusicNote out_wild[]={ /* 200ms/note, offset -8, 0 rests */
 	    {-9,200}, {-9,200}, {-4,200}, {-4,200}, {0,200}, {0,200}, {72,200}, {-4,200},
 	    {1,200}, {0,200}, {-2,200}, {-4,200}, {-2,200}, {0,200}, {-4,200}, {72,200},

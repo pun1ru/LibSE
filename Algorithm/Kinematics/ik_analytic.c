@@ -245,7 +245,7 @@ static IkAnalyticStatus_t SolveAllBranches(const IkAnalyticContext_t *ctx, const
             IkAnalyticBranch_t branch;
 
             IkAnalytic_BranchFromIndex(i, &branch);
-            IkAnalytic6_Solve(&puma, target, &branch, ctx->abs_deg[0], radius_m, angle_deg, &results[i]);
+            IkAnalytic6_Solve(&puma, target, &branch, ctx->abs_deg[0], ctx->abs_deg[3], radius_m, angle_deg, &results[i]);
         }
         return IK_ANALYTIC_OK;
     }
@@ -312,31 +312,6 @@ static float Cost(const IkAnalyticContext_t *ctx, const float q_deg[])
         cost += w * dq * dq;
     }
     return cost;
-}
-
-/* ====================== 六轴奇异退化 ====================== */
-
-/* 六轴腕奇异（J4 pitch = 0 / 180）时 J3 与 J5 同轴，只有两者之和（pitch=0）或之差（pitch=180）有意义。
- * 求解器此时把 J3 取 0、其余全塞给 J5，会让 J3 突然跳变。
- * 这里保持姿态不变，让 J3 留在当前角，把差值转移给 J5。其他关节和非奇异的解都不动。
- * q 为单圈解（deg），原地修改。 */
-static void KeepWristCoaxialSplit(const IkAnalyticContext_t *ctx, const IkAnalyticResult_t *res,
-                                  float q[])
-{
-    IkAnalytic6Param_t param;
-    float delta;
-    float theta4;
-
-    if (ctx->topology != IK_TOPO_ANALYTIC6 || res->wrist_singular == 0U ||
-        !IkAnalytic6_MakeParam(ctx->dh, &param))
-    {
-        return;
-    }
-    delta = WrapDeg180(q[3] - ctx->abs_deg[3]);         /* J3 从解到当前角要挪的量取反 */
-    theta4 = q[4] * IK_AN_DEG_TO_RAD + param.theta_offset_rad[4];
-    /* pitch≈0：t4 + t6 不变；pitch≈180：t4 - t6 不变 */
-    q[5] += cosf(theta4) > 0.0f ? delta : -delta;
-    q[3] = ctx->abs_deg[3];
 }
 
 /* ====================== 通用入口 ====================== */
@@ -418,7 +393,6 @@ bool IkAnalytic_Solve(const IkAnalyticContext_t *ctx, const float target[4][4],
         }
         ++out->solved_count;
         memcpy(q_single, results[i].q_deg, sizeof(q_single));
-        KeepWristCoaxialSplit(ctx, &results[i], q_single);
         if (!MapToLimits(ctx, q_single, mapped))
         {
             continue;

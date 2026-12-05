@@ -185,7 +185,7 @@ bool IkAnalytic6_ComputeBranch(const DH_Param_t table[IK_ANALYTIC6_JOINTS],
 }
 
 void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4],
-                       const IkAnalyticBranch_t *branch, float hold_j0_deg, float shoulder_radius_m,
+                       const IkAnalyticBranch_t *branch, float hold_j0_deg, float hold_j3_deg, float shoulder_radius_m,
                        float wrist_angle_deg, IkAnalyticResult_t *out)
 {
     A6Mat3_t rot;
@@ -297,16 +297,16 @@ void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4]
             {
                 /* 腕奇异：t4 和 t6 同轴，只有两者之和有意义 */
                 out->wrist_singular = 1U;
-                a = 0.0f;
+                a = hold_j3_deg * A6_DEG_TO_RAD + param->theta_offset_rad[3];     /* J3 保持进入奇异前的角度，不归零 */
                 if (cb > 0.0f)
                 {
                     b = 0.0f;
-                    c = atan2f(m.v[1][0], m.v[0][0]);
+                    c = atan2f(m.v[1][0], m.v[0][0]) - a;      /* t4 + t6 不变 */
                 }
                 else
                 {
                     b = A6_PI;
-                    c = atan2f(m.v[1][0], -m.v[0][0]);
+                    c = atan2f(m.v[1][0], -m.v[0][0]) + a;     /* t4 - t6 不变 */
                 }
             }
             theta[3] = a;

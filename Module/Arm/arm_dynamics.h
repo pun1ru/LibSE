@@ -6,6 +6,7 @@
 
 #include "dh.h"
 #include "kin_config.h"
+#include "tcp_force.h"
 
 /* 六/七轴臂重力矩在线计算，tau_g = Y(q) * pi，推导见仓库根目录「重力补偿推导.md」「重力补偿符号约定与Yq说明.md」
  * 本文件只放纯算法：输入 DH 表、关节数 n、关节角（deg）、参数向量，输出各关节重力矩 N*m，不依赖 Arm_t / 电机 / FreeRTOS，
@@ -97,5 +98,19 @@ void ArmDynamics_GravityPayloadAdd(const DH_Param_t *dh, uint8_t n, const float 
  */
 void ArmDynamics_GravityCommand(const float *model, uint8_t n, bool valid, int8_t sign, const float *limit,
                                 uint8_t mask, float *cmd);
+
+/**
+ * \brief TCP 系六维力 -> 各关节力矩（tau = J^T * w），具体算法在 tcp_force.h，按关节数分发到六轴 / 七轴
+ * \param[in]  dh          DH 表（改进 DH，n 行）
+ * \param[in]  n           关节数，6 或 7；七轴目前返回 TCP_FORCE_UNSUPPORTED，tau 清零
+ * \param[in]  end_to_tcp  DH 末端到 TCP 的 4x4 变换，NULL 表示重合
+ * \param[in]  q_deg       关节角 deg，n 个（用 observer.joint_deg，即关节空间角）
+ * \param[in]  wrench_tcp  [Fx Fy Fz Mx My Mz]，TCP 系，N / N*m，含义是 TCP 要对外界施加的力
+ * \param[out] tau         各关节力矩 N*m，n 个；口径同 ArmDynamics_GravityModel（dU/dq 口径，不乘符号、不限幅）
+ * \note   与重力函数一样用 static 工作区，不可重入
+ */
+TcpForceStatus_t ArmDynamics_ExtForceTorque(const DH_Param_t *dh, uint8_t n, const float (*end_to_tcp)[4],
+                                            const float *q_deg, const float wrench_tcp[TCP_FORCE_DIM],
+                                            float *tau);
 
 #endif

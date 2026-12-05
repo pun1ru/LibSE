@@ -240,3 +240,15 @@ void ArmDynamics_GravityCommand(const float *model, uint8_t n, bool valid, int8_
         cmd[i] = tau;
     }
 }
+
+TcpForceStatus_t ArmDynamics_ExtForceTorque(const DH_Param_t *dh, uint8_t n, const float (*end_to_tcp)[4],
+                                            const float *q_deg, const float wrench_tcp[TCP_FORCE_DIM],
+                                            float *tau)
+{
+    TcpForceContext_t ctx;
+
+    ctx.dh = dh;
+    ctx.joint_count = n;
+    ctx.end_to_tcp = end_to_tcp;
+    return TcpForce_ToJointTorque(&ctx, q_deg, wrench_tcp, tau);
+}

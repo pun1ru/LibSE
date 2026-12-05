@@ -15,6 +15,8 @@ extern TIM_HandleTypeDef *Buzzer_Tim;
 extern uint32_t Buzzer_Channel;
 
 void Buzzer_Init(TIM_HandleTypeDef *BuzzerTim_, uint32_t Channel);
+/* Init with the board's default buzzer timer/channel (TIM12 CH2); no arguments. */
+void Buzzer_InitDefault(void);
 void buzzer_off(void);
 void Buzzer_PlayPitch(uint8_t pitch);
 void Buzzer_PlayNotesV2(const MusicNoteV2_t *notes, uint32_t count);

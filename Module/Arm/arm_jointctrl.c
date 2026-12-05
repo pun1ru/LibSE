@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "algorism.h"
+#include "arm_auto.h"
 #include "arm_ik.h"
 #include "arm_kinematics.h"
 #include "position_tran.h"
@@ -64,6 +65,134 @@ static float Arm_AddFriction(Arm_t *arm, uint8_t joint, float output)
     return output + arm->friction.torque_cmd[joint];
 }
 #endif
+
+#if ARM_EXTFORCE_OUTPUT
+/* 闭环关节的最终输出再叠加 TCP 目标力映射出的电机力矩（差速腕已在 Arm_ExtForceUpdate 里换算，不乘符号）
+ * 与重力、摩擦一样不单独限幅，叠加后由调用方统一做总力矩限幅 */
+static float Arm_AddExtForce(Arm_t *arm, uint8_t joint, float output)
+{
+    if (arm->ext_force.enable == 0U || arm->ext_force.valid == 0U)
+    {
+        return output;
+    }
+    arm->ext_force.output_active = 1U;
+    return output + arm->ext_force.torque_cmd[joint];
+}
+#endif
+
+/* AUTO1/2/3：CH4 超过 SWITCH 边沿触发夹爪切换（松开 -> 抓取，抓取中 / 抓取成功 -> 松开），回到 RELEASE 以内才重新允许 */
+void Arm_AutoGripperUpdate(Arm_t *arm)
+{
+    const int16_t ch4 = arm->ik_rc.ch4;
+
+    if (arm->state != ARM_AUTO1 && arm->state != ARM_AUTO2 && arm->state != ARM_AUTO3)
+    {
+        return;
+    }
+    if (ch4 > ARM_TEST_CH4_SWITCH_THRESHOLD)
+    {
+        if (arm->auto_gripper_armed != 0U)
+        {
+            if (arm->gripper.state == ARM_GRIPPER_RELEASED)
+            {
+                Arm_GripperGrasp(arm);
+            }
+            else
+            {
+                Arm_GripperRelease(arm);
+            }
+            arm->auto_gripper_armed = 0U;
+        }
+    }
+    else if (ch4 < ARM_TEST_CH4_RELEASE_THRESHOLD)
+    {
+        arm->auto_gripper_armed = 1U;
+    }
+}
+
+void Arm_ForceTestUpdate(Arm_t *arm)
+{
+    ArmForceTest_t *ft = &arm->force_test;
+    const ArmExtForceState_t *ext = &arm->ext_force;
+    /* 幅值优先级：在线改的 ft->torque_nm > module_init 配置 > arm.h 默认宏 */
+    const float cfg_mag = arm->config.param.force_test_torque_nm > 0.0f ? arm->config.param.force_test_torque_nm
+                                                                         : ARM_FORCE_TEST_TORQUE_NM;
+    const float mag = ft->torque_nm > 0.0f ? ft->torque_nm : cfg_mag;
+    const int16_t ch[3] = {ft->ch1, ft->ch2, ft->ch3};
+    float wrench[TCP_FORCE_DIM] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    bool any = false;
+
+    if (arm->state != ARM_FORCE_TEST)
+    {
+        return;
+    }
+    if (ft->align_pending != 0U)
+    {
+        Arm_ExtForceClear(arm);     /* 限位还没锁存，先不出力 */
+        return;
+    }
+    /* CH4 边沿触发夹爪，和 ARM_POS_TEST 一致：超过 SWITCH 触发一次，回到 RELEASE 以内才重新允许。
+     * 触发是切换：松开 -> 抓取，抓取中 / 抓取成功 -> 松开 */
+    if (ft->ch4 > ARM_TEST_CH4_SWITCH_THRESHOLD)
+    {
+        if (ft->ch4_gripper_armed != 0U)
+        {
+            if (arm->gripper.state == ARM_GRIPPER_RELEASED)
+            {
+                Arm_GripperGrasp(arm);
+            }
+            else
+            {
+                Arm_GripperRelease(arm);
+            }
+            ft->ch4_gripper_armed = 0U;
+        }
+    }
+    else if (ft->ch4 < ARM_TEST_CH4_RELEASE_THRESHOLD)
+    {
+        ft->ch4_gripper_armed = 1U;
+    }
+
+    /* CH1 -> Mx，CH2 -> My，CH3 -> Mz，正方向就是 TCP 系各轴正方向 */
+    for (uint8_t i = 0U; i < 3U; ++i)
+    {
+        if (ch[i] > ARM_FORCE_TEST_CH_THRESHOLD)
+        {
+            wrench[3U + i] = mag;
+            any = true;
+        }
+        else if (ch[i] < -ARM_FORCE_TEST_CH_THRESHOLD)
+        {
+            wrench[3U + i] = -mag;
+            any = true;
+        }
+    }
+    if (!any)
+    {
+        ft->limit_blocked = 0U;     /* 摇杆全部回中才解锁 */
+    }
+    else if (ft->limit_blocked == 0U && ext->valid != 0U)
+    {
+        /* 上一周期映射出的关节力矩若把某个关节往限位推，且已进入限位余量内，就锁住 */
+        for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+        {
+            const ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
+            const float q = arm->observer.joint_deg[i];
+
+            if ((ext->torque_joint[i] > 0.0f && q >= ctrl->limit_max_deg - ARM_FORCE_TEST_LIMIT_MARGIN_DEG) ||
+                (ext->torque_joint[i] < 0.0f && q <= ctrl->limit_min_deg + ARM_FORCE_TEST_LIMIT_MARGIN_DEG))
+            {
+                ft->limit_blocked = 1U;
+                break;
+            }
+        }
+    }
+    if (ft->limit_blocked != 0U)
+    {
+        memset(wrench, 0, sizeof(wrench));
+    }
+    (void)Arm_SetTcpWrench(arm, wrench);
+}
 
 /* 进使能态的第一次控制前调用：锁存当前圈的多圈限位，再把目标对齐当前多圈关节角，PID 清零
  * 本次使能期间一直使用这组限位，跨圈后也不会重新映射到另一圈
@@ -448,7 +577,7 @@ static void Arm_UpdateTrajCartTarget(Arm_t *arm)
     Arm_StepIk(arm);
 }
 
-static float Arm_RcAxis(int16_t channel)
+float Arm_RcAxis(int16_t channel)
 {
     int16_t value = channel;
     const float span = 660.0f - (float)ARM_TEST_CH1_DEADBAND;
@@ -608,7 +737,16 @@ void Arm_UpdateTarget(Arm_t *arm)
 {
     switch (arm->state)
     {
+    case ARM_AUTO3:
+        Arm_UpdateAuto3Target(arm);
+        break;
+
+    case ARM_AUTO2:
+        Arm_UpdateAuto2Target(arm);
+        break;
+
     case ARM_ENABLE:
+    case ARM_AUTO1:
         if (arm->host.ctrl_align_pending != 0U)
         {
             Arm_AlignJointTarget(arm);
@@ -696,6 +834,18 @@ void Arm_UpdateTarget(Arm_t *arm)
         }
         break;
 
+    case ARM_FORCE_TEST:
+        /* 关节全部开环，只需要首次进入时锁存多圈限位（限位保护要用），目标跟随观测 */
+        if (arm->force_test.align_pending != 0U)
+        {
+            Arm_AlignJointTarget(arm);
+            arm->force_test.align_pending = 0U;
+            arm->host.ctrl_align_pending = 0U;
+            break;
+        }
+        Arm_TrackJointTarget(arm);
+        break;
+
     case ARM_TRAJ:
         if (arm->traj.align_pending != 0U)
         {
@@ -753,7 +903,8 @@ void Arm_JointControl(Arm_t *arm)
     if (arm->state != ARM_ENABLE && arm->state != ARM_HOST &&
         arm->state != ARM_IK && arm->state != ARM_POS_TEST &&
         arm->state != ARM_TRAJ && arm->state != ARM_TRAJ_CART &&
-        arm->state != ARM_SPD_TEST)
+        arm->state != ARM_SPD_TEST && arm->state != ARM_FORCE_TEST &&
+        arm->state != ARM_AUTO1 && arm->state != ARM_AUTO2 && arm->state != ARM_AUTO3)
     {
         Arm_SendZeroCommand(arm);
         return;
@@ -783,6 +934,7 @@ void Arm_JointControl(Arm_t *arm)
             (arm->state == ARM_ENABLE) || (arm->state == ARM_IK) ||
             (arm->state == ARM_POS_TEST) || (arm->state == ARM_TRAJ) ||
             (arm->state == ARM_TRAJ_CART) ||
+            (arm->state == ARM_AUTO1) || (arm->state == ARM_AUTO2) || (arm->state == ARM_AUTO3) ||
             (spd_test && (arm->spd_test.hold_mask & bit) != 0U) ||
             ((arm->host.host_closed_loop_mask & bit) != 0U);
 
@@ -821,6 +973,12 @@ void Arm_JointControl(Arm_t *arm)
         if (!position_mode)
         {
             ctrl->output = Arm_AddFriction(arm, i, ctrl->output);
+        }
+#endif
+#if ARM_EXTFORCE_OUTPUT
+        if (!position_mode)
+        {
+            ctrl->output = Arm_AddExtForce(arm, i, ctrl->output);
         }
 #endif
         if (!position_mode)
@@ -934,6 +1092,8 @@ void Arm_SendJointCommand(Arm_t *arm)
             arm->state == ARM_ENABLE || arm->state == ARM_IK ||
             arm->state == ARM_POS_TEST || arm->state == ARM_TRAJ ||
             arm->state == ARM_TRAJ_CART || arm->state == ARM_SPD_TEST ||
+            arm->state == ARM_FORCE_TEST ||
+            arm->state == ARM_AUTO1 || arm->state == ARM_AUTO2 || arm->state == ARM_AUTO3 ||
             (arm->state == ARM_HOST &&
              (arm->host.host_closed_loop_mask & (uint8_t)(1U << i)) != 0U);
 

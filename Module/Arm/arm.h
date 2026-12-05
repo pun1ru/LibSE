@@ -28,6 +28,10 @@
 #ifndef ARM_FRICTION_OUTPUT
 #define ARM_FRICTION_OUTPUT  1
 #endif
+//TCP 目标力前馈开关 0为只计算不输出，1为输出
+#ifndef ARM_EXTFORCE_OUTPUT
+#define ARM_EXTFORCE_OUTPUT  1
+#endif
 
 /*--------------------------------------状态机--------------------------------------*/
 typedef enum {
@@ -47,7 +51,11 @@ typedef enum {
     ARM_POS_TEST = 8,   //角度测试模式 测试关节角闭环
     ARM_TRAJ,           //关节规划测试 测试轨迹规划
     ARM_TRAJ_CART,      //笛卡尔轨迹规划调试 默认位置直线姿态SLERP插值
-    ARM_SPD_TEST        //速度测试模式 被测关节匀速转动，用于摩擦辨识，其余关节角度环保持
+    ARM_SPD_TEST,       //速度测试模式 被测关节匀速转动，用于摩擦辨识，其余关节角度环保持
+    ARM_FORCE_TEST,     //力矩测试模式 关节开环，CH1/CH2/CH3 控制 TCP 系 X/Y/Z 轴输出力矩
+    ARM_AUTO1,          //auto 调试 1（目前行为同 ARM_ENABLE：重力补偿+对齐当前关节角，待填具体逻辑）
+    ARM_AUTO2,          //auto 调试 2（同上）
+    ARM_AUTO3           //auto 调试 3（同上）
 } ArmState_t;
 
 //遥控器要改成归一化 待办
@@ -60,6 +68,13 @@ typedef enum {
  * 被测关节距离限位不足 LIMIT_MARGIN_DEG 且仍朝限位方向推杆时，速度环退出，改为在当前电机角上角度环保持。 */
 #define ARM_SPD_TEST_CH1_THRESHOLD        300
 #define ARM_SPD_TEST_LIMIT_MARGIN_DEG     2.0f
+
+/* ARM_FORCE_TEST：全部关节开环（只有重力 / 摩擦 / TCP 目标力前馈，没有角度环）。
+ * CH1 / CH2 / CH3 分别对应 TCP 系 X / Y / Z 轴的力矩（CH4 触发夹爪），摇杆超过阈值输出 ±ARM_FORCE_TEST_TORQUE_NM，回到阈值内输出 0。
+ * 正方向就是 TCP 系三个轴的正方向。任一关节距限位不足 LIMIT_MARGIN_DEG 且仍被往限位方向推时，目标力清零并锁住，摇杆全部回中才解锁。 */
+#define ARM_FORCE_TEST_CH_THRESHOLD       300
+#define ARM_FORCE_TEST_TORQUE_NM          0.5f
+#define ARM_FORCE_TEST_LIMIT_MARGIN_DEG   2.0f
 
 /* ARM_IK 遥控器输入：满杆速度 0.05 m/s、5 deg/s，按 2 ms 周期折算为单周期步长。
  * 定位模式 CH1=x、CH2=y、CH3=z；姿态模式 CH0=roll、CH3=pitch、CH2=yaw。 */
@@ -135,6 +150,24 @@ typedef struct {
     IkAnalyticSingularParam_t singular;  /* 解析逆解的奇异检测阈值：angle_deg 接近奇异角度，radius_m 六轴肩奇异半径；必须 > 0 */
 } ArmIkParam_t;
 
+/* ARM_AUTO3：TCP 绕圆心做圆周运动（五维 DLS，不跟踪绕转轴的姿态角）。
+ * 转轴 = 进入时 TCP_X（锁存）；圆心 = 进入时 TCP 位置沿 TCP_Z 偏 radius_m（axis_side = +1 / -1 选 +Z / -Z 侧） */
+typedef struct {
+    float radius_m;         /* 杆半径（TCP 到杆轴线的距离） */
+    float axis_side;        /* +1：圆心在进入时 TCP 的 +Z 侧；-1：-Z 侧 */
+    float rate_dps;         /* CH1 满杆时绕杆轴的角速度 */
+    float max_pos_err_m;    /* 位置误差超过该值时暂停继续推进圆周角（只允许往回退） */
+} ArmAuto3Param_t;
+
+/* ARM_AUTO2：圆心在进入时 TCP 的 XZ 平面内 (center_x_m, center_z_m)（TCP 系，米），转轴 = 进入时 TCP_X。
+ * 每次进入 AUTO2 还会把进入时的 TCP -Z（基座系）刷新为 AUTO3 的转轴 */
+typedef struct {
+    float center_x_m;
+    float center_z_m;
+    float rate_dps;         /* CH1 满杆时的圆周角速度 */
+    float max_pos_err_m;    /* 位置误差超过该值时暂停推进圆周角 */
+} ArmAuto2Param_t;
+
 /* 轨迹规划参数，ARM_TRAJ / ARM_TRAJ_CART 共用 */
 typedef struct {
     float duration_s;                       /* ARM_TRAJ 最小总耗时 T（秒），所有关节共用；峰值速度 = 1.5 * 该关节位移 / T，必须 > 0。
@@ -186,7 +219,10 @@ typedef struct {
     ArmJointGain_t gain[ARM_MAX_JOINTS];    //pid参数
     ArmFrictionParam_t friction;            //摩擦补偿参数
     ArmGripperParam_t gripper;              //夹爪状态机参数
+    float force_test_torque_nm;             //ARM_FORCE_TEST 单轴输出力矩幅值 N*m（X/Y/Z 共用），<=0 回退到 ARM_FORCE_TEST_TORQUE_NM
     ArmGravityParam_t gravity;              //重力补偿参数
+    ArmAuto3Param_t auto3;                  //ARM_AUTO3 绕杆圆周参数
+    ArmAuto2Param_t auto2;                  //ARM_AUTO2 圆周参数
     ArmIkParam_t ik;                        //IK参数
     ArmTrajParam_t traj;                    //轨迹规划参数
 } ArmParam_t;
@@ -241,6 +277,19 @@ typedef struct {
     float torque_cmd[ARM_MAX_JOINTS];   /* 摩擦前馈力矩 N*m，已按 joint_mask 屏蔽；未使能 / 非有限值时为 0 */
     uint8_t output_active;              /* 本周期是否真的把 torque_cmd 加进了输出，0 = 只计算没输出 */
 } ArmFrictionState_t;
+
+/* TCP 目标力前馈：上层写 TCP 系六维目标力 wrench_tcp，Arm_ExtForceUpdate 经雅克比转成关节力矩 torque_cmd，
+ * 与重力 / 摩擦同样在控制层叠加到 PID 输出上，叠加后统一受 total_output_max 限制。
+ * enable 为 0 或映射失败时 torque_cmd 一律为 0，不会残留上一周期的值 */
+typedef struct {
+    float wrench_tcp[TCP_FORCE_DIM];        /* 目标六维力 [Fx Fy Fz Mx My Mz]，TCP 系，N / N*m，TCP 要对外界施加的力 */
+    float torque_joint[ARM_MAX_JOINTS];     /* 关节空间力矩 N*m（tau = J^T * w），正方向 = 关节角增大方向，观察和限位保护用 */
+    float torque_cmd[ARM_MAX_JOINTS];       /* 电机空间力矩 N*m：差速腕下 J4 位置 = tau_J4 + tau_J5，其余同 torque_joint；不乘任何符号、不单独限幅 */
+    uint8_t enable;                         /* Arm_SetTcpWrench 置 1，Arm_ExtForceClear 清 0 */
+    uint8_t valid;                          /* 本周期映射成功 */
+    uint8_t status;                         /* 最近一次 TcpForceStatus_t */
+    uint8_t output_active;                  /* 本周期是否真的把 torque_cmd 加进了输出，0 = 只计算没输出 */
+} ArmExtForceState_t;
 
 /* 每关节多圈角差速状态；每满 ARM_OMEGA_DIFF_CYCLES 个控制周期更新一次速度 */
 typedef struct {
@@ -309,6 +358,18 @@ typedef struct {
     float motor_hold_deg[ARM_MAX_JOINTS];   /* 角度环保持的多圈电机角 */
 } ArmSpdTest_t;
 
+/* ARM_FORCE_TEST 运行状态：关节全部开环，CH1 / CH2 / CH3 控制 TCP 系 X / Y / Z 轴力矩，CH4 触发夹爪 */
+typedef struct {
+    uint8_t align_pending;      /* 首次进入时锁存多圈限位 */
+    uint8_t limit_blocked;      /* 1：限位保护已触发，目标力锁为 0，摇杆全部回中才解锁 */
+    int16_t ch1;                /* -> TCP X 轴力矩 */
+    int16_t ch2;                /* -> TCP Y 轴力矩 */
+    int16_t ch3;                /* -> TCP Z 轴力矩 */
+    int16_t ch4;                /* CH4 > ARM_TEST_CH4_SWITCH_THRESHOLD 边沿触发夹爪切换（抓取 <-> 松开），不再输出 Z 轴力矩 */
+    uint8_t ch4_gripper_armed;  /* CH4 回到释放区后才允许下一次触发夹爪 */
+    float torque_nm;            /* 单轴输出力矩幅值 N*m，<=0 时用 param.force_test_torque_nm（module_init 配置），可在线改 */
+} ArmForceTest_t;
+
 /* ARM_TRAJ 运行状态 */
 typedef struct {
     uint8_t align_pending;          /* 首次进入时锁存限位并把目标对齐观测 */
@@ -349,6 +410,22 @@ typedef struct {
     float target_euler_deg[ARM_VECTOR_DIM];
 } ArmIkRc_t;//答辩得改
 
+/* ARM_AUTO3 运行状态。进入时锁存杆轴、圆心和起点，之后只推进圆周角 phi */
+typedef struct {
+    uint8_t align_pending;          /* 首次进入时对齐观测并锁存杆轴 / 圆心 */
+    uint8_t valid;                  /* 锁存完成 */
+    float phi_rad;                  /* 当前指令的圆周角（相对进入时刻） */
+    float axis[3];                  /* 杆轴方向 a_d，基座系，进入时锁存 */
+    float e1[3];                    /* 与 a_d 垂直的单位向量（进入时 TCP 的 X 轴） */
+    float e2[3];                    /* a_d × e1 */
+    float center[3];                /* 杆轴线上离 TCP 最近的点 */
+    float p0_rel[3];                /* 进入时 TCP 相对圆心的向量 */
+    float pos_err_m;                /* 上一步位置误差 */
+    float rot_err_rad;              /* 上一步杆轴方向误差 */
+    float r0[3][3];                 /* 进入时 TCP 姿态（基座系）；AUTO2 的姿态目标 = Rot(axis, phi) * r0 */
+    float body_axis[3];             /* 转轴在进入时 TCP 系下的表示（锁存）：约束 R_tcp * body_axis 保持等于 axis */
+} ArmAuto3_t;
+
 /*--------------------------------------夹爪--------------------------------------*/
 typedef enum {
     ARM_GRIPPER_RELEASED = 0,   //松开：输出负力矩
@@ -378,15 +455,22 @@ typedef struct {
     ArmJointCtrl_t joint_ctrl[ARM_MAX_JOINTS];  //关节控制
     ArmGravityState_t gravity;
     ArmFrictionState_t friction;
+    ArmExtForceState_t ext_force;               //TCP 六维目标力 -> 关节力矩
     ArmGripper_t gripper;                       //夹爪状态机
     ArmOmegaDiffState_t omega_diff[ARM_MAX_JOINTS];
     ArmHost_t host;
     ArmTest_t test;
     ArmSpdTest_t spd_test;
+    ArmForceTest_t force_test;
     ArmTraj_t traj;
     ArmTrajCart_t traj_cart;
     ArmIkRc_t ik_rc;
     ArmIkState_t ik;
+    ArmAuto3_t auto3;
+    ArmAuto3_t auto2;                           //ARM_AUTO2 运行状态（与 auto3 同结构）
+    float rod_axis[3];                          //每次进入 AUTO2 刷新：进入时 TCP -Z（基座系），作为 AUTO3 转轴
+    uint8_t rod_axis_valid;
+    uint8_t auto_gripper_armed;                 //AUTO1/2/3 CH4 夹爪触发：回到释放区后才允许下一次
 } Arm_t;
 
 /* 实际关节数，以及全部关节的位掩码（掩码是 uint8，关节数最多 8） */
@@ -438,6 +522,21 @@ void Arm_GravityClear(Arm_t *arm);
 void Arm_FrictionUpdate(Arm_t *arm);
 /* 把摩擦 torque_cmd 清零，退出控制或关闭补偿时用 */
 void Arm_FrictionClear(Arm_t *arm);
+
+/* TCP 六维目标力，Arm_Run 在摩擦补偿之后每周期调用 Arm_ExtForceUpdate：
+ * 用本周期 observer.joint_deg 算雅克比，把 ext_force.wrench_tcp 映射成关节力矩 torque_joint；
+ * param.use_differential 为 true 时再按差速腕换算成电机力矩 torque_cmd（否则两者相同）。不乘重力符号，TCP 系三轴正方向就是正方向。
+ * 六轴已实现；七轴映射待定，目前 status = TCP_FORCE_UNSUPPORTED，torque_cmd 全 0。 */
+void Arm_ExtForceUpdate(Arm_t *arm);
+/* 设置 TCP 系目标力 [Fx Fy Fz Mx My Mz]（N / N*m），含非有限值时拒绝并返回 false；传 NULL 等同 Arm_ExtForceClear */
+bool Arm_SetTcpWrench(Arm_t *arm, const float wrench_tcp[TCP_FORCE_DIM]);
+/* 清零目标力和关节力矩并关闭使能，退出控制或关闭力控时用 */
+void Arm_ExtForceClear(Arm_t *arm);
+/* ARM_FORCE_TEST 每周期调用（Arm_Run 里在 Arm_ExtForceUpdate 之前）：CH1 / CH2 / CH3 -> TCP 系 Mx / My / Mz，CH4 触发夹爪，
+ * 写进 ext_force.wrench_tcp；非该状态直接返回，不碰 ext_force */
+void Arm_ForceTestUpdate(Arm_t *arm);
+/* AUTO1/2/3 每周期调用（Arm_Run 里在 Arm_GripperUpdate 之前）：CH4 边沿触发夹爪切换；非 AUTO 状态直接返回 */
+void Arm_AutoGripperUpdate(Arm_t *arm);
 
 /* 夹爪状态机（松开 / 抓取中 / 抓取成功），Arm_Run 在摩擦补偿之后每周期调用，用 tcp_motor 的反馈：
  *   松开：输出 -release_torque；上层请求抓取 -> 抓取中

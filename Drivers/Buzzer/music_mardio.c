@@ -9,7 +9,6 @@
  */
 
 #include "music_mardio.h"
-#include "tim.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "bsp_pwm.h"
@@ -35,16 +34,36 @@ static uint32_t note_to_hz(float note)
     return (uint32_t)(hz + 0.5f);
 }
 
-void play_music_notes(const MusicNote* score, int len)
+/**
+ * @brief   计算音符时长
+ * @param   n    音符
+ * @param   bpm  每分钟拍数 (0 表示无速度信息, 只能用 dur_ms)
+ * @retval  时长 ms
+ */
+static uint32_t note_duration_ms(const MusicNote *n, uint16_t bpm)
+{
+    uint32_t d;
+    uint32_t num;
+
+    if (n->div == 0U || bpm == 0U) {
+        return n->dur_ms;
+    }
+    /* 全音符 = 4 拍 = 240000/bpm ms; 附点 x1.5; 四舍五入 */
+    d   = (uint32_t)bpm * n->div;
+    num = (n->dot != 0U) ? 360000UL : 240000UL;
+    return (num + d / 2U) / d;
+}
+
+static void play_score(const MusicNote* score, int len, uint16_t bpm)
 {
     if (Buzzer_Tim == NULL) {
-        Buzzer_Init(&htim12, TIM_CHANNEL_2);
+        Buzzer_InitDefault();
     }
 
     for (int i = 0; i < len; i++)
     {
         float    note   = score[i].note;
-        uint16_t dur_ms = score[i].dur_ms;
+        uint32_t dur_ms = note_duration_ms(&score[i], bpm);
 
         if (note < REST_NOTE_MIN)
         {
@@ -71,6 +90,19 @@ void play_music_notes(const MusicNote* score, int len)
         vTaskDelay(pdMS_TO_TICKS(dur_ms));
     }
     buzzer_off();
+}
+
+void play_music_notes(const MusicNote* score, int len)
+{
+    play_score(score, len, 0U);
+}
+
+void play_song(const Song* song)
+{
+    if (song == NULL || song->notes == NULL) {
+        return;
+    }
+    play_score(song->notes, (int)song->len, song->bpm);
 }
 
 /*===========================================================================

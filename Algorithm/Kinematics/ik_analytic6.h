@@ -48,7 +48,7 @@ bool IkAnalytic6_ComputeBranch(const DH_Param_t table[IK_ANALYTIC6_JOINTS],
 /* 给定末端位姿（基座系，m，不含 TCP）和分支求六个关节角，不处理关节限位。
  * 失败时 status 非 OK，q_deg 全 0 */
 void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4],
-                       const IkAnalyticBranch_t *branch, float hold_j0_deg, float shoulder_radius_m,
+                       const IkAnalyticBranch_t *branch, float hold_j0_deg, float hold_j3_deg, float shoulder_radius_m,
                        float wrist_angle_deg, IkAnalyticResult_t *out);
 
 #ifdef __cplusplus

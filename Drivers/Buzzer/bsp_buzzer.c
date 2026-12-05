@@ -17,6 +17,11 @@ void Buzzer_Init(TIM_HandleTypeDef *BuzzerTim_, uint32_t Channel)
     BSP_PWM_Start(Buzzer_Tim, Channel);
 }
 
+void Buzzer_InitDefault(void)
+{
+    Buzzer_Init(&htim12, TIM_CHANNEL_2);
+}
+
 void buzzer_off(void)
 {
     BSP_PWM_SetDutyPermille(Buzzer_Tim, Buzzer_Channel, 0U);
@@ -48,7 +53,7 @@ void Buzzer_BeepOnce(void)
     static const MusicNoteV2_t note = {69U, 100U};
 
     if (Buzzer_Tim == NULL) {
-        Buzzer_Init(&htim12, TIM_CHANNEL_2);
+        Buzzer_InitDefault();
     }
     Buzzer_PlayNotesV2(&note, 1U);
 }

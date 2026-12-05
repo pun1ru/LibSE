@@ -17,12 +17,16 @@ _Static_assert(ARM_GRAVITY_MAX_DOF >= ARM_MAX_JOINTS, "arm_dynamics.h 的工作�
                                  ARM_STATE_BIT(ARM_FEEDBACK) | ARM_STATE_BIT(ARM_MASTER) | \
                                  ARM_STATE_BIT(ARM_HOST) | ARM_STATE_BIT(ARM_IK) | \
                                  ARM_STATE_BIT(ARM_POS_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
-                                 ARM_STATE_BIT(ARM_TRAJ_CART) | ARM_STATE_BIT(ARM_SPD_TEST))
+                                 ARM_STATE_BIT(ARM_TRAJ_CART) | ARM_STATE_BIT(ARM_SPD_TEST) | \
+                                 ARM_STATE_BIT(ARM_FORCE_TEST) | ARM_STATE_BIT(ARM_AUTO1) | \
+                                 ARM_STATE_BIT(ARM_AUTO2) | ARM_STATE_BIT(ARM_AUTO3))
 #define ARM_SERVANT_STATE_MASK  (ARM_STATE_BIT(ARM_PROTECTED) | ARM_STATE_BIT(ARM_ENABLE) | \
                                  ARM_STATE_BIT(ARM_AUTO) | ARM_STATE_BIT(ARM_SERVANT) | \
                                  ARM_STATE_BIT(ARM_HOST) | ARM_STATE_BIT(ARM_IK) | \
                                  ARM_STATE_BIT(ARM_POS_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
-                                 ARM_STATE_BIT(ARM_TRAJ_CART) | ARM_STATE_BIT(ARM_SPD_TEST))
+                                 ARM_STATE_BIT(ARM_TRAJ_CART) | ARM_STATE_BIT(ARM_SPD_TEST) | \
+                                 ARM_STATE_BIT(ARM_FORCE_TEST) | ARM_STATE_BIT(ARM_AUTO1) | \
+                                 ARM_STATE_BIT(ARM_AUTO2) | ARM_STATE_BIT(ARM_AUTO3))
 
 /* 目标状态是否属于本机角色的状态集 */
 static bool Arm_StateAllowed(const Arm_t *arm, ArmState_t state)
@@ -122,6 +126,18 @@ bool Arm_SetState(Arm_t *arm, ArmState_t state)
         arm->test.align_pending = state == ARM_POS_TEST ? 1U : 0U;
         arm->ik_rc.align_pending = state == ARM_IK ? 1U : 0U;
         arm->spd_test.align_pending = state == ARM_SPD_TEST ? 1U : 0U;
+        arm->force_test.align_pending = state == ARM_FORCE_TEST ? 1U : 0U;
+        arm->auto2.align_pending = state == ARM_AUTO2 ? 1U : 0U;
+        arm->auto2.valid = 0U;
+        arm->auto2.phi_rad = 0.0f;
+        arm->auto3.align_pending = state == ARM_AUTO3 ? 1U : 0U;
+        arm->auto3.valid = 0U;
+        arm->auto3.phi_rad = 0.0f;
+        arm->auto_gripper_armed = 0U;   /* 进入后 CH4 要先回到释放区才能触发夹爪 */
+        arm->force_test.limit_blocked = 0U;
+        arm->force_test.ch4_gripper_armed = 0U;     /* 进入后 CH4 要先回到释放区才能触发夹爪 */
+        /* 每次状态切换都清掉 TCP 目标力，不把上一个状态的力带进新状态 */
+        Arm_ExtForceClear(arm);
         if (state == ARM_SPD_TEST)
         {
             /* 进入后默认被测关节 J0；CH4 要先回到释放区才能切换 */
@@ -200,6 +216,10 @@ void Arm_SetRcInput(Arm_t *arm, int16_t ch0, int16_t ch1, int16_t ch2,
     arm->test.ch4 = ch4;
     arm->spd_test.ch1 = ch1;
     arm->spd_test.ch4 = ch4;
+    arm->force_test.ch1 = ch1;
+    arm->force_test.ch2 = ch2;
+    arm->force_test.ch3 = ch3;
+    arm->force_test.ch4 = ch4;
     arm->traj.ch4 = ch4;
     arm->traj_cart.ch4 = ch4;
     arm->ik_rc.ch0 = ch0;
@@ -303,6 +323,7 @@ void Arm_StopHostControl(Arm_t *arm)
      * 要让它真正停掉靠切 ARM_PROTECTED（走零指令路径）或关闭 gravity.enable / 编译开关 */
     Arm_GravityClear(arm);
     Arm_FrictionClear(arm);
+    Arm_ExtForceClear(arm);     /* 目标力一并清掉，退出 HOST 后不会带着旧的力指令 */
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         arm->joint_ctrl[i].output = 0.0f;
@@ -337,6 +358,61 @@ void Arm_GravityUpdate(Arm_t *arm)
     ArmDynamics_GravityCommand(gravity->torque_model, arm->config.param.joint_count, gravity->model_valid != 0U,
                                arm->config.param.gravity.sign, NULL,
                                arm->config.param.gravity.joint_mask, gravity->torque_cmd);
+}
+
+/*--------------------------------------TCP 目标力--------------------------------------*/
+void Arm_ExtForceClear(Arm_t *arm)
+{
+    memset(&arm->ext_force, 0, sizeof(arm->ext_force));
+}
+
+bool Arm_SetTcpWrench(Arm_t *arm, const float wrench_tcp[TCP_FORCE_DIM])
+{
+    if (wrench_tcp == NULL)
+    {
+        Arm_ExtForceClear(arm);
+        return true;
+    }
+    for (uint8_t i = 0U; i < TCP_FORCE_DIM; ++i)
+    {
+        if (!((wrench_tcp[i] - wrench_tcp[i]) == 0.0f))
+        {
+            return false;
+        }
+    }
+    memcpy(arm->ext_force.wrench_tcp, wrench_tcp, sizeof(arm->ext_force.wrench_tcp));
+    arm->ext_force.enable = 1U;
+    return true;
+}
+
+void Arm_ExtForceUpdate(Arm_t *arm)
+{
+    ArmExtForceState_t *ext = &arm->ext_force;
+    const uint8_t n = arm->config.param.joint_count;
+    float tau[ARM_MAX_JOINTS];
+
+    memset(ext->torque_joint, 0, sizeof(ext->torque_joint));
+    memset(ext->torque_cmd, 0, sizeof(ext->torque_cmd));
+    ext->output_active = 0U;
+    ext->valid = 0U;
+    if (ext->enable == 0U)
+    {
+        ext->status = (uint8_t)TCP_FORCE_OK;
+        return;
+    }
+    ext->status = (uint8_t)ArmDynamics_ExtForceTorque(arm->config.param.dh, n,
+                                                      (const float (*)[4])arm->config.param.end_to_tcp,
+                                                      arm->observer.joint_deg, ext->wrench_tcp, tau);
+    if (ext->status != (uint8_t)TCP_FORCE_OK)
+    {
+        return;     /* 失败时 torque_cmd 保持 0 */
+    }
+    /* 不乘符号：TCP 系三个轴的正方向就是力矩的正方向，关节空间力矩正方向 = 关节角增大方向 */
+    memcpy(ext->torque_joint, tau, (size_t)n * sizeof(float));
+    /* 差速腕：J4 电机同时承担 J4 和 J5 的力矩，J5 电机只承担 J5 的；未开差速时什么都不做 */
+    TcpForce_DiffTorque(tau, n, arm->config.param.use_differential, ARM_J4, ARM_J5);
+    memcpy(ext->torque_cmd, tau, (size_t)n * sizeof(float));
+    ext->valid = 1U;
 }
 
 /*--------------------------------------摩擦补偿--------------------------------------*/
@@ -506,6 +582,11 @@ void Arm_Run(Arm_t *arm)
     Arm_GravityUpdate(arm);
     /* 摩擦力矩依赖本周期的电机角速度，同样只计算，是否输出由 ARM_FRICTION_OUTPUT 决定 */
     Arm_FrictionUpdate(arm);
+    /* 力矩测试状态先由遥控通道写好 TCP 目标力，下面的 Arm_ExtForceUpdate 才能当周期映射 */
+    Arm_ForceTestUpdate(arm);
+    Arm_AutoGripperUpdate(arm);
+    /* TCP 目标力依赖本周期的关节角，只计算，是否输出由 ARM_EXTFORCE_OUTPUT 决定 */
+    Arm_ExtForceUpdate(arm);
     /* 夹爪状态机依赖本周期的夹爪电机反馈，只算力矩指令，由发送层写进 tcp_motor */
     Arm_GripperUpdate(arm);
 
