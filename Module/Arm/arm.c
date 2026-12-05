@@ -321,6 +321,14 @@ void Arm_GravityUpdate(Arm_t *arm)
     gravity->model_valid = ArmDynamics_GravityModel(&arm->config.param.gravity, arm->config.param.dh,
                                                     arm->config.param.joint_count, arm->observer.joint_deg,
                                                     gravity->torque_model) ? 1U : 0U;
+    /* 夹爪夹住物体（HELD）时叠加末端负载重力矩；抓取中 / 松开不补偿，保护态夹爪会回到松开所以自动停掉 */
+    if (gravity->model_valid != 0U && arm->gripper.state == ARM_GRIPPER_HELD)
+    {
+        ArmDynamics_GravityPayloadAdd(arm->config.param.dh, arm->config.param.joint_count, arm->observer.joint_deg,
+                                      arm->config.param.gravity.payload_mass_kg,
+                                      arm->config.param.gravity.payload_com_m,
+                                      arm->config.param.gravity.g, gravity->torque_model);
+    }
     gravity->output_active = 0U;
     /* 重力只做符号和有效性处理，不做单轴预限幅；PID 与重力相加后由控制层统一做总力矩限幅 */
     ArmDynamics_GravityCommand(gravity->torque_model, arm->config.param.joint_count, gravity->model_valid != 0U,

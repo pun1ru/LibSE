@@ -128,6 +128,41 @@ void ArmDynamics_GravityTorqueBeta(const DH_Param_t *dh, uint8_t n, const float 
     }
 }
 
+void ArmDynamics_GravityPayloadAdd(const DH_Param_t *dh, uint8_t n, const float *q_deg, float mass_kg,
+                                   const float com_m[3], float g, float *tau)
+{
+    float v[4];
+    float w[4];
+    float p[4];
+
+    if (tau == NULL || dh == NULL || q_deg == NULL || com_m == NULL || !ValidDof(n) || !(mass_kg > 0.0f) ||
+        !((mass_kg - mass_kg) == 0.0f))
+    {
+        return;
+    }
+    p[0] = mass_kg * com_m[0];
+    p[1] = mass_kg * com_m[1];
+    p[2] = mass_kg * com_m[2];
+    p[3] = mass_kg;
+    if (!(((p[0] - p[0]) == 0.0f) && ((p[1] - p[1]) == 0.0f) && ((p[2] - p[2]) == 0.0f)))
+    {
+        return;
+    }
+    g = g > 0.0f ? g : ARM_GRAVITY_DEFAULT_G;
+    PrepareChain(dh, n, q_deg);
+    for (uint8_t j = 0U; j < n; ++j)
+    {
+        RowMulDA(s_row2[j], s_A[j], v);
+        /* 负载挂在最后一个连杆 n-1 上，所以链上只剩 i = n-1 这一项 */
+        for (uint8_t i = (uint8_t)(j + 1U); i < n; ++i)
+        {
+            RowMulMat(v, s_A[i], w);
+            memcpy(v, w, sizeof(v));
+        }
+        tau[j] += g * (v[0] * p[0] + v[1] * p[1] + v[2] * p[2] + v[3] * p[3]);
+    }
+}
+
 bool ArmDynamics_GravityModel(const ArmGravityParam_t *param, const DH_Param_t *dh, uint8_t n,
                               const float *q_deg, float *tau)
 {

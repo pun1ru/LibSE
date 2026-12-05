@@ -43,6 +43,10 @@ typedef struct {
      * 表长度由 use_beta 和关节数 n 决定，NULL 时当作没有参数，不输出 */
     const float *pi;            /* ARM_GRAVITY_PI_DIM_OF(n) 个 */
     const float *beta;          /* ARM_GRAVITY_BETA_DIM_OF(n) 个 */
+    /* 末端夹持负载：当作最后一个连杆坐标系里的点质量，夹爪 HELD 时由 Arm_GravityUpdate 叠加到 torque_model。
+     * 夹爪自重已包含在 pi/beta 的拟合里，这里只填被夹物体 */
+    float payload_mass_kg;      /* 负载质量 kg，<=0 不补偿 */
+    float payload_com_m[3];     /* 负载质心在最后一个 DH 连杆坐标系下的位置 m（TCP 若有偏置要折算到这里） */
 } ArmGravityParam_t;
 
 /**
@@ -69,6 +73,16 @@ void ArmDynamics_GravityTorqueBeta(const DH_Param_t *dh, uint8_t n, const float 
  */
 bool ArmDynamics_GravityModel(const ArmGravityParam_t *param, const DH_Param_t *dh, uint8_t n,
                               const float *q_deg, float *tau);
+
+/**
+ * \brief 在 tau 上叠加末端点质量负载的重力矩（tau[j] += ...），不乘符号、不限幅
+ * \param[in]     mass_kg  负载质量，<=0 或非有限时不叠加
+ * \param[in]     com_m    负载质心在最后一个 DH 连杆坐标系下的位置 m，3 个
+ * \note  等价于给连杆 n-1 的 pi 加上 [m*cx, m*cy, m*cz, m]；调用方需保证 q_deg 有限（ArmDynamics_GravityModel 返回 true）
+ *        与 GravityTorquePi 共用静态工作区，同样不可重入
+ */
+void ArmDynamics_GravityPayloadAdd(const DH_Param_t *dh, uint8_t n, const float *q_deg, float mass_kg,
+                                   const float com_m[3], float g, float *tau);
 
 /**
  * \brief 模型力矩 -> 前馈指令：乘符号（只在这里乘一次），再按各关节力矩限幅截断
