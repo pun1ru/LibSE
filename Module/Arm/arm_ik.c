@@ -9,48 +9,93 @@
 
 #define ARM_IK_RAD_TO_DEG       (180.0f / 3.14159265358979323846f)
 
-static bool Arm_MapAnalyticTargets(const Arm_t *arm,
-                                   const IkSrs7Result_t *solution,
-                                   const float reference_deg[ARM_MAX_JOINTS],
-                                   float output_deg[ARM_MAX_JOINTS])
+/* 通用解析逆解：用当前观测角（多圈）、单圈绝对角、绝对限位和权重调 IkAnalytic_Solve，
+ * 自动选分支和圈数。成功时 next_deg 为多圈关节目标。 */
+static ArmIkResult_t Arm_SolveAnalytic(Arm_t *arm, const float target[4][4],
+                                       const float *weight,
+                                       float next_deg[ARM_MAX_JOINTS],
+                                       IkAnalyticSolution_t *solution)
+{
+    IkAnalyticContext_t ctx;
+    float limit_min_deg[ARM_MAX_JOINTS];
+    float limit_max_deg[ARM_MAX_JOINTS];
+    const uint8_t n = arm->config.param.joint_count;
+
+    for (uint8_t i = 0U; i < n; ++i) {
+        limit_min_deg[i] = arm->config.param.limit[i].min_deg;
+        limit_max_deg[i] = arm->config.param.limit[i].max_deg;
+    }
+    ctx.topology = arm->ik_topology;
+    ctx.dh = arm->config.param.dh;
+    ctx.joint_count = n;
+    ctx.current_deg = arm->observer.joint_deg;
+    ctx.abs_deg = arm->observer.joint_abs_deg;
+    ctx.limit_min_deg = limit_min_deg;
+    ctx.limit_max_deg = limit_max_deg;
+    ctx.weight = weight;
+    ctx.singular = &arm->config.param.ik.singular;
+
+    (void)IkAnalytic_Solve(&ctx, target, NULL, solution);
+    arm->ik.analytic_status = solution->status;
+    switch (solution->status) {
+    case IK_ANALYTIC_OK:
+        for (uint8_t i = 0U; i < n; ++i) {
+            next_deg[i] = solution->q_deg[i];
+        }
+        return ARM_IK_OK;
+    case IK_ANALYTIC_OUT_OF_REACH:
+        return ARM_IK_OUT_OF_REACH;
+    case IK_ANALYTIC_REF_DEGENERATE:
+        return ARM_IK_REF_DEGENERATE;
+    case IK_ANALYTIC_OUT_OF_LIMIT:
+        return ARM_IK_OUT_OF_LIMIT;
+    case IK_ANALYTIC_UNSUPPORTED:
+        return ARM_IK_UNSUPPORTED;
+    default:
+        return ARM_IK_BAD_PARAM;
+    }
+}
+
+static void Arm_RecordAnalyticPoseError(Arm_t *arm,
+                                        const float target[4][4]);
+
+/* 把一次成功的解析解写进关节目标和 IK 状态 */
+static void Arm_ApplyAnalyticSolution(Arm_t *arm, const float target[4][4],
+                                      const float next_target_deg[ARM_MAX_JOINTS],
+                                      const IkAnalyticSolution_t *solution)
 {
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i) {
-        const float multi_deg = arm->observer.joint_deg[i];
-        const float abs_deg = arm->observer.joint_abs_deg[i];
-        const float base_deg =
-            multi_deg + Angle_WrapDeg180(solution->q_deg[i] - abs_deg);
-        const float limit_min_deg =
-            multi_deg + (arm->config.param.limit[i].min_deg - abs_deg);
-        const float limit_max_deg =
-            multi_deg + (arm->config.param.limit[i].max_deg - abs_deg);
-        float best_deg = 0.0f;
-        float best_error = 0.0f;
-        bool found = false;
+        const uint8_t bit = (uint8_t)(1U << i);
 
-        if (!(limit_min_deg < limit_max_deg)) {
-            return false;
+        if ((arm->host.host_closed_loop_mask & bit) == 0U) {
+            PIDReset(&arm->joint_ctrl[i].pid);
         }
-        for (int8_t turns = -2; turns <= 2; ++turns) {
-            const float candidate =
-                base_deg + (float)turns * 360.0f;
-            float error;
-
-            if (candidate < limit_min_deg || candidate > limit_max_deg) {
-                continue;
-            }
-            error = fabsf(candidate - reference_deg[i]);
-            if (!found || error < best_error) {
-                found = true;
-                best_deg = candidate;
-                best_error = error;
-            }
-        }
-        if (!found) {
-            return false;
-        }
-        output_deg[i] = best_deg;
+        arm->ik.reference_deg[i] = arm->joint_ctrl[i].target_deg;
+        arm->joint_ctrl[i].target_deg = next_target_deg[i];
+        arm->host.host_target_deg[i] = next_target_deg[i];
     }
-    return true;
+    for (uint8_t row = 0U; row < 4U; ++row) {
+        for (uint8_t column = 0U; column < 4U; ++column) {
+            arm->ik.target[row][column] = target[row][column];
+        }
+    }
+    arm->host.host_target_valid_mask = Arm_AllJointsMask(arm);
+    arm->host.host_closed_loop_mask = Arm_AllJointsMask(arm);
+    arm->ik.active = 1U;
+    arm->ik.limit_mask = 0U;
+    arm->ik.step_limited = 0U;
+    arm->ik.converged = 1U;
+    arm->ik.stalled = 0U;
+    arm->ik.stall_cycles = 0U;
+    arm->ik.analytic_branch = solution->branch;
+#if ARM_IK_ENABLE_SRS7
+    arm->ik.analytic_psi_deg = solution->psi_deg;
+#endif
+    arm->ik.analytic_valid = 1U;
+    arm->ik.analytic_shoulder_singular = solution->current_singular.shoulder;
+    arm->ik.analytic_elbow_singular = solution->current_singular.elbow;
+    arm->ik.analytic_wrist_singular = solution->current_singular.wrist;
+    Arm_RecordAnalyticPoseError(arm, target);
 }
 
 static void Arm_RecordAnalyticPoseError(Arm_t *arm,
@@ -109,9 +154,7 @@ void Arm_StopIk(Arm_t *arm)
     }
 }
 
-ArmIkResult_t Arm_SetIkTarget(Arm_t *arm, const float target[4][4],
-                              const IkSrs7Branch_t *branch, float psi_deg,
-                              const float *weight)
+ArmIkResult_t Arm_SetIkTarget(Arm_t *arm, const float target[4][4], const float *weight)
 {
     if (arm == NULL || target == NULL) {
         return ARM_IK_BAD_PARAM;
@@ -119,7 +162,7 @@ ArmIkResult_t Arm_SetIkTarget(Arm_t *arm, const float target[4][4],
     if (arm->ik_type == ARM_IK_TYPE_NUMERIC) {
         return Arm_SetNumericIkTarget(arm, target, weight);
     }
-    return Arm_SetAnalyticIkTarget(arm, target, branch, psi_deg);
+    return Arm_SetAnalyticIkTarget(arm, target, weight);
 }
 
 ArmIkResult_t Arm_SetNumericIkTarget(Arm_t *arm, const float target[4][4], const float *weight)
@@ -132,7 +175,7 @@ ArmIkResult_t Arm_SetNumericIkTarget(Arm_t *arm, const float target[4][4], const
     {
         return ARM_IK_WRONG_STATE;
     }
-    (void)Arm_SetIkType(arm, ARM_IK_TYPE_NUMERIC);
+    /* 不在这里切类型：逆解类型由 Arm_Init 按配置和构型决定，这里只存目标；解析类型由 Arm_StepIk 每周期求解 */
     param = &arm->config.param.ik;
     use_weight = weight != NULL ? weight : param->weight;
     if (!IkNumeric_IsValidParam(&param->numeric) || !IkNumeric_IsValidWeights(use_weight, arm->config.param.joint_count))
@@ -182,29 +225,24 @@ ArmIkResult_t Arm_SetNumericIkTarget(Arm_t *arm, const float target[4][4], const
     return ARM_IK_OK;
 }
 
-ArmIkResult_t Arm_SetAnalyticIkTarget(Arm_t *arm, const float target[4][4],
-                                      const IkSrs7Branch_t *branch,
-                                      float psi_deg)
+ArmIkResult_t Arm_SetAnalyticIkTarget(Arm_t *arm, const float target[4][4], const float *weight)
 {
-    IkSrs7Param_t srs;
-    IkSrs7Result_t solution;
-    float previous_target_deg[ARM_MAX_JOINTS];
+    IkAnalyticSolution_t solution;
+    const float *use_weight;
     float next_target_deg[ARM_MAX_JOINTS];
+    ArmIkResult_t result;
 
     if (arm == NULL || target == NULL) {
         return ARM_IK_BAD_PARAM;
     }
-    if (arm->state != ARM_HOST && arm->state != ARM_IK) {
+    if (arm->state != ARM_HOST && arm->state != ARM_IK && arm->state != ARM_TRAJ_CART) {
         return ARM_IK_WRONG_STATE;
     }
-    if (arm->ik_topology != IK_TOPO_SRS7) {
+    if (!IkAnalytic_IsAvailable(arm->ik_topology)) {
         return ARM_IK_UNSUPPORTED;
     }
-    if (branch == NULL || !branch->valid) {
-        return ARM_IK_BAD_BRANCH;
-    }
-    if (!isfinite(psi_deg) ||
-        !IkSrs7_MakeSrsParam(arm->config.param.dh, &srs)) {
+    use_weight = weight != NULL ? weight : arm->config.param.ik.weight;
+    if (!IkNumeric_IsValidWeights(use_weight, arm->config.param.joint_count)) {
         return ARM_IK_BAD_PARAM;
     }
     (void)Arm_SetIkType(arm, ARM_IK_TYPE_ANALYTIC);
@@ -214,55 +252,33 @@ ArmIkResult_t Arm_SetAnalyticIkTarget(Arm_t *arm, const float target[4][4],
         arm->host.host_align_pending = 0U;
         arm->host.ctrl_align_pending = 0U;
     }
-    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i) {
-        previous_target_deg[i] = arm->joint_ctrl[i].target_deg;
+    result = Arm_SolveAnalytic(arm, target, use_weight, next_target_deg, &solution);
+    if (result != ARM_IK_OK) {
+        return result;      /* 失败不改目标，也不改权重 */
     }
-
-    IkSrs7_Solve(&srs, target, branch, psi_deg, &solution);
-    if (solution.status == IK_SRS7_OUT_OF_REACH) {
-        return ARM_IK_OUT_OF_REACH;
-    }
-    if (solution.status == IK_SRS7_REF_DEGENERATE) {
-        return ARM_IK_REF_DEGENERATE;
-    }
-    if (solution.status != IK_SRS7_OK) {
-        return ARM_IK_BAD_PARAM;
-    }
-    if (!Arm_MapAnalyticTargets(arm, &solution, previous_target_deg,
-                                next_target_deg)) {
-        return ARM_IK_OUT_OF_LIMIT;
-    }
-
-    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i) {
-        const uint8_t bit = (uint8_t)(1U << i);
-
-        if ((arm->host.host_closed_loop_mask & bit) == 0U) {
-            PIDReset(&arm->joint_ctrl[i].pid);
-        }
-        arm->joint_ctrl[i].target_deg = next_target_deg[i];
-        arm->host.host_target_deg[i] = next_target_deg[i];
-        arm->ik.reference_deg[i] = previous_target_deg[i];
-    }
-    for (uint8_t row = 0U; row < 4U; ++row) {
-        for (uint8_t column = 0U; column < 4U; ++column) {
-            arm->ik.target[row][column] = target[row][column];
-        }
-    }
-    arm->host.host_target_valid_mask = Arm_AllJointsMask(arm);
-    arm->host.host_closed_loop_mask = Arm_AllJointsMask(arm);
-    arm->ik.active = 1U;
-    arm->ik.limit_mask = 0U;
-    arm->ik.step_limited = 0U;
-    arm->ik.converged = 1U;
-    arm->ik.stalled = 0U;
-    arm->ik.stall_cycles = 0U;
-    arm->ik.analytic_branch = *branch;
-    arm->ik.analytic_psi_deg = psi_deg;
-    arm->ik.analytic_valid = 1U;
-    arm->ik.analytic_shoulder_singular = solution.shoulder_singular;
-    arm->ik.analytic_wrist_singular = solution.wrist_singular;
-    Arm_RecordAnalyticPoseError(arm, target);
+    memcpy(arm->ik.weight, use_weight, (size_t)arm->config.param.joint_count * sizeof(float));
+    Arm_ApplyAnalyticSolution(arm, target, next_target_deg, &solution);
     return ARM_IK_OK;
+}
+
+/* 解析逆解的每周期入口：用 ik.target 和 ik.weight 调通用流程求解一次。
+ * 分支、臂角（SRS7 取当前观测角算出的臂角）和圈数每周期都由 IkAnalytic_Solve 按代价自动选，不再锁存。
+ * 求解失败保持上一周期目标，状态记在 ik.analytic_status。 */
+static void Arm_StepAnalyticIk(Arm_t *arm)
+{
+    IkAnalyticSolution_t solution;
+    float next_target_deg[ARM_MAX_JOINTS];
+
+    if (arm->ik.active == 0U ||
+        (arm->state != ARM_HOST && arm->state != ARM_IK && arm->state != ARM_TRAJ_CART)) {
+        return;
+    }
+    if (Arm_SolveAnalytic(arm, (const float (*)[4])arm->ik.target, arm->ik.weight,
+                          next_target_deg, &solution) != ARM_IK_OK) {
+        return;
+    }
+    Arm_ApplyAnalyticSolution(arm, (const float (*)[4])arm->ik.target, next_target_deg,
+                              &solution);
 }
 
 void Arm_StepIk(Arm_t *arm)
@@ -275,7 +291,7 @@ void Arm_StepIk(Arm_t *arm)
         Arm_StepNumericIk(arm);
         break;
     case ARM_IK_TYPE_ANALYTIC:
-        /* Analytic targets are solved once when they are set. */
+        Arm_StepAnalyticIk(arm);
         break;
     default:
         break;

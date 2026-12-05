@@ -9,6 +9,7 @@
 #include "arm_dynamics.h"
 #include "dh.h"
 #include "ik_analytic.h"
+#include "ik_analytic6.h"
 #include "ik_srs7.h"
 #include "kin_config.h"
 #include "ik_numeric.h"
@@ -128,8 +129,10 @@ typedef struct {
 } ArmJointGain_t;
 
 typedef struct {
+    ArmIkType_t type;           /* 初始化时选择的逆解策略：解析 / 数值（默认 0 = 数值）。构型没有解析解时 Arm_Init 回落到数值 */
     IkNumericParam_t numeric;
     float weight[ARM_MAX_JOINTS];//weight依赖关节数量，不放ikparam里
+    IkAnalyticSingularParam_t singular;  /* 解析逆解的奇异检测阈值：angle_deg 接近奇异角度，radius_m 六轴肩奇异半径；必须 > 0 */
 } ArmIkParam_t;
 
 /* 轨迹规划参数，ARM_TRAJ / ARM_TRAJ_CART 共用 */
@@ -262,11 +265,16 @@ typedef struct {
     float target[4][4];             /* 末端目标位姿，基座系 */
     float weight[ARM_MAX_JOINTS];   //临时权重接口
     float reference_deg[ARM_MAX_JOINTS];  //零空间参考构型接口
-    IkSrs7Branch_t analytic_branch;
-    float analytic_psi_deg;
-    uint8_t analytic_valid;
+    /* 解析逆解状态：SRS7 / 六轴共用的部分 */
+    IkAnalyticBranch_t analytic_branch;     /* 当前锁存的分支 */
+    IkAnalyticStatus_t analytic_status;     /* 最近一次求解状态 */
     uint8_t analytic_shoulder_singular;
+    uint8_t analytic_elbow_singular;
     uint8_t analytic_wrist_singular;
+#if ARM_IK_ENABLE_SRS7
+    float analytic_psi_deg;                 /* SRS7 独有：臂角 */
+#endif
+    uint8_t analytic_valid;
 } ArmIkState_t;
 
 /* 使能与 HOST 控制状态 */

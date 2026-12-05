@@ -17,29 +17,26 @@ typedef enum {
     ARM_IK_OUT_OF_REACH,
     ARM_IK_REF_DEGENERATE,
     ARM_IK_OUT_OF_LIMIT,
-    ARM_IK_UNSUPPORTED      /* 当前构型没有解析解（目前只有 SRS7 有） */
+    ARM_IK_UNSUPPORTED      /* 当前构型没有解析解（目前 SRS7 和六轴 PUMA 有） */
 } ArmIkResult_t;
 
 /* Defaults to ARM_IK_TYPE_NUMERIC in Arm_Init. Changing type stops any active IK. */
 bool Arm_SetIkType(Arm_t *arm, ArmIkType_t type);
 
-/* Dispatch by arm->ik_type. For the numeric solver branch and psi are ignored.
- * For the analytic solver branch must be valid and psi_deg is used directly. The
- * concrete setter below also selects its own type, so direct calls remain coherent. */
-ArmIkResult_t Arm_SetIkTarget(Arm_t *arm, const float target[4][4],
-                              const IkSrs7Branch_t *branch, float psi_deg,
-                              const float *weight);
+/* Dispatch by arm->ik_type. The analytic solver picks branch, arm angle and turns itself
+ * (IkAnalytic_Solve). The concrete setter below also selects its own type, so direct calls
+ * remain coherent. weight NULL uses ArmParam_t.ik.weight. */
+ArmIkResult_t Arm_SetIkTarget(Arm_t *arm, const float target[4][4], const float *weight);
 
 /* 设定末端目标位姿（基座系，4x4 齐次变换）。weight 传 NULL 用 ArmParam_t.ik.weight。
  * 首次进入时关节目标对齐当前角，零空间参考构型取当前目标；已在数值逆解里更新目标时参考构型保持不变。
  * 成功后全部关节进入闭环。 */
 ArmIkResult_t Arm_SetNumericIkTarget(Arm_t *arm, const float target[4][4], const float *weight);
-ArmIkResult_t Arm_SetAnalyticIkTarget(Arm_t *arm, const float target[4][4],
-                                      const IkSrs7Branch_t *branch,
-                                      float psi_deg);
+/* 解析逆解：每个周期按当前观测角自动选分支，限位和权重见 IkAnalytic_Solve。weight 传 NULL 用 ArmParam_t.ik.weight。 */
+ArmIkResult_t Arm_SetAnalyticIkTarget(Arm_t *arm, const float target[4][4], const float *weight);
 /* 退出逆解，关节目标停在当前值，不改闭环掩码 */
 void Arm_StopIk(Arm_t *arm);
-/* Dispatch: numeric advances one differential step, analytic is solved once on target entry. */
+/* Dispatch: numeric advances one differential step, analytic re-solves every cycle. */
 void Arm_StepIk(Arm_t *arm);
 /* 每周期在 Arm_UpdateTarget 里调用：以上一周期的关节目标为线性化点走一步（不用实测角：PID 的积分项会补偿
  * 重力和摩擦造成的静差，以实测角为起点反而会让指令只领先实测一小步而推不动）。

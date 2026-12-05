@@ -61,7 +61,10 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
     Arm_EndPoseToTcp(arm, (const float (*)[4])arm->traj_cart.end_pose, arm->traj_cart.end_tcp_pose);
     arm->ik_topology = IkAnalytic_Detect(config->param.dh, n);
     arm->state = config->state.init_state;
-    arm->ik_type = ARM_IK_TYPE_NUMERIC;
+    /* 先按配置选逆解类型；选了解析但当前构型没有解析解，回落到数值 */
+    arm->ik_type = (config->param.ik.type == ARM_IK_TYPE_ANALYTIC &&
+                    IkAnalytic_IsAvailable(arm->ik_topology)) ? ARM_IK_TYPE_ANALYTIC
+                                                              : ARM_IK_TYPE_NUMERIC;
     /* 无论初始状态是不是使能态，第一次进使能都要先对齐目标、清 PID */
     arm->host.ctrl_align_pending = 1U;
     arm->host.host_align_pending = config->state.init_state == ARM_HOST ? 1U : 0U;

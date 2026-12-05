@@ -21,7 +21,7 @@
  *
  * 分支编号：bit0 肩（0 前 X>=0 / 1 后 X<0）、bit1 肘（0 为 d>=0 / 1 为 d<0）、bit2 腕（0 为 sin(t5)<=0 / 1 为 sin(t5)>0）。
  * target 是坐标系 6 在基座系下的位姿（不含 TCP），平移单位 m，不处理关节限位。
- * 腕奇异（sin(t5)≈0）时 t4 取 0，其余转角全部给 t6。肩奇异（腕心在 J0 轴上）时 t1 取 0。 */
+ * 腕奇异（sin(t5)≈0）时 t4 取 0，其余转角全部给 t6。肩奇异（腕心距 J0 轴线 <= 阈值）时 J0 保持传入的当前角。 */
 
 #define A6_PI               3.14159265358979323846f
 #define A6_TWO_PI           (2.0f * A6_PI)
@@ -32,6 +32,7 @@
 #define A6_REACH_EPS        1e-5f
 #define A6_SHOULDER_EPS     1e-6f
 #define A6_WRIST_SINGULAR   1e-4f
+#define A6_ELBOW_SINGULAR   1e-4f
 
 typedef struct {
     float v[3][3];
@@ -151,11 +152,11 @@ bool IkAnalytic6_IsSupported(const DH_Param_t table[IK_ANALYTIC6_JOINTS])
 }
 
 bool IkAnalytic6_ComputeBranch(const DH_Param_t table[IK_ANALYTIC6_JOINTS],
-                               const float q_deg[IK_ANALYTIC6_JOINTS], uint8_t *out_branch)
+                               const float q_deg[IK_ANALYTIC6_JOINTS], IkAnalyticBranch_t *out_branch)
 {
     IkAnalytic6Param_t param;
     float theta[IK_ANALYTIC6_JOINTS];
-    uint8_t branch = 0U;
+    IkAnalyticBranch_t branch = {true, 1, 1, 1};
 
     if (q_deg == NULL || out_branch == NULL || !IkAnalytic6_MakeParam(table, &param))
     {
@@ -175,25 +176,17 @@ bool IkAnalytic6_ComputeBranch(const DH_Param_t table[IK_ANALYTIC6_JOINTS],
         /* 腕心在坐标系 1 里的 X，符号决定肩前/后 */
         const float x = param.a2_m * cosf(theta[1]) + param.l_m * cosf(theta[1] + d);
 
-        if (x < 0.0f)
-        {
-            branch |= 1U;
-        }
-        if (d < 0.0f)
-        {
-            branch |= 2U;
-        }
-        if (sinf(theta[4]) > 0.0f)
-        {
-            branch |= 4U;
-        }
+        branch.shoulder = x < 0.0f ? -1 : 1;
+        branch.elbow = d < 0.0f ? -1 : 1;
+        branch.wrist = sinf(theta[4]) > 0.0f ? -1 : 1;
     }
     *out_branch = branch;
     return true;
 }
 
-void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4], uint8_t branch,
-                       IkAnalytic6Result_t *out)
+void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4],
+                       const IkAnalyticBranch_t *branch, float hold_j0_deg, float shoulder_radius_m,
+                       float wrist_angle_deg, IkAnalyticResult_t *out)
 {
     A6Mat3_t rot;
     float theta[IK_ANALYTIC6_JOINTS];
@@ -208,7 +201,7 @@ void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4]
         return;
     }
     memset(out, 0, sizeof(*out));
-    if (param == NULL || target == NULL || branch >= IK_ANALYTIC6_BRANCH_COUNT)
+    if (param == NULL || target == NULL || branch == NULL || !branch->valid)
     {
         out->status = IK_ANALYTIC6_BAD_PARAM;
         return;
@@ -230,24 +223,33 @@ void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4]
     }
 
     {
-        const bool back = (branch & 1U) != 0U;
-        const bool elbow_neg = (branch & 2U) != 0U;
-        const bool wrist_pos = (branch & 4U) != 0U;
+        const bool back = branch->shoulder < 0;
+        const bool elbow_neg = branch->elbow < 0;
+        const bool wrist_pos = branch->wrist < 0;
         const float px = target[0][3];
         const float py = target[1][3];
         const float pz = target[2][3];
         const float r = hypotf(px, py);
 
         /* ---- 腕心：J0 ~ J2 ---- */
-        if (r > A6_SHOULDER_EPS)
+        const float radius = shoulder_radius_m > A6_SHOULDER_EPS ? shoulder_radius_m : A6_SHOULDER_EPS;
+
+        if (r > radius)
         {
             t1 = back ? atan2f(-py, -px) : atan2f(py, px);
+            x = back ? -r : r;
         }
         else
         {
-            t1 = 0.0f;
+            /* 肩奇异：腕心在 J0 轴附近，J0 保持当前角，X 取腕心在该方向上的投影。
+             * 垂直于该方向的分量（<= radius）不再跟踪。后分支 J0 转 180 度，X 取反 */
+            const float t1_hold = hold_j0_deg * A6_DEG_TO_RAD + param->theta_offset_rad[0];
+            const float proj = px * cosf(t1_hold) + py * sinf(t1_hold);
+
+            t1 = back ? t1_hold + A6_PI : t1_hold;
+            x = back ? -proj : proj;
+            out->shoulder_singular = 1U;
         }
-        x = back ? -r : r;
         w = -pz;
 
         cd = (x * x + w * w - param->a2_m * param->a2_m - param->l_m * param->l_m) /
@@ -257,6 +259,7 @@ void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4]
             out->status = IK_ANALYTIC6_OUT_OF_REACH;
             return;
         }
+        out->elbow_singular = fabsf(cd) >= 1.0f - A6_ELBOW_SINGULAR ? 1U : 0U;
         cd = cd > 1.0f ? 1.0f : (cd < -1.0f ? -1.0f : cd);
         d = acosf(cd);
         if (elbow_neg)
@@ -276,7 +279,9 @@ void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4]
             float b;
             float c;
 
-            if (sb > A6_WRIST_SINGULAR)
+            const float wrist_tol = sinf(wrist_angle_deg * A6_DEG_TO_RAD);
+
+            if (sb > (wrist_tol > A6_WRIST_SINGULAR ? wrist_tol : A6_WRIST_SINGULAR))
             {
                 b = atan2f(sb, cb);
                 a = atan2f(m.v[1][2], m.v[0][2]);
@@ -291,6 +296,7 @@ void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4]
             else
             {
                 /* 腕奇异：t4 和 t6 同轴，只有两者之和有意义 */
+                out->wrist_singular = 1U;
                 a = 0.0f;
                 if (cb > 0.0f)
                 {

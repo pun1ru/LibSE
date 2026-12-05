@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "dh.h"
+#include "ik_analytic.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,26 +24,14 @@ typedef struct {
     float theta_offset_rad[IK_SRS7_JOINTS];
 } IkSrs7Param_t;
 
-typedef struct {
-    bool valid;
-    int8_t shoulder;
-    int8_t elbow;
-    int8_t wrist;
-} IkSrs7Branch_t;
-
-typedef enum {
-    IK_SRS7_OK = 0,
-    IK_SRS7_OUT_OF_REACH,
-    IK_SRS7_REF_DEGENERATE,
-    IK_SRS7_BAD_PARAM
-} IkSrs7Status_t;
-
-typedef struct {
-    IkSrs7Status_t status;
-    float q_deg[IK_SRS7_JOINTS];
-    uint8_t shoulder_singular;
-    uint8_t wrist_singular;
-} IkSrs7Result_t;
+/* 分支 / 状态 / 结果已搬到 ik_analytic.h，这里只留旧名字做别名，原有调用和测试不用改 */
+typedef IkAnalyticBranch_t IkSrs7Branch_t;
+typedef IkAnalyticStatus_t IkSrs7Status_t;
+typedef IkAnalyticResult_t IkSrs7Result_t;
+#define IK_SRS7_OK              IK_ANALYTIC_OK
+#define IK_SRS7_OUT_OF_REACH    IK_ANALYTIC_OUT_OF_REACH
+#define IK_SRS7_REF_DEGENERATE  IK_ANALYTIC_REF_DEGENERATE
+#define IK_SRS7_BAD_PARAM       IK_ANALYTIC_BAD_PARAM
 
 bool IkSrs7_MakeSrsParam(const DH_Param_t table[IK_SRS7_JOINTS],
                              IkSrs7Param_t *out);

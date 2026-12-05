@@ -5,21 +5,19 @@
 #include <stdint.h>
 
 #include "dh.h"
+#include "ik_analytic.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* 六轴解析逆解：接口占位。
- * 六轴构型（球腕 PUMA 型、非球腕等）尚未确定，所以这里只固定接口形状，函数体是空定义：
- *   - IkAnalytic6_IsSupported 恒为 false，调度层（ik_analytic.h）因此不会把六轴 DH 表判成解析可解；
- *   - Solve / ComputeBranch 恒返回不支持，调用方应回落数值逆解（ik_numeric.h）。
- * 构型确定后只需要在 ik_analytic6.c 里填实现，并按真实分支数改 IK_ANALYTIC6_BRANCH_COUNT，
- * 其他层（Arm / Host / 上位机）不用再改接口。 */
+/* 六轴球腕 PUMA 型解析逆解（改进 DH，腕心解耦），实现见 ik_analytic6.c。
+ * 分支、状态、结果和奇异标志与 SRS7 共用 ik_analytic.h 里的类型；
+ * 六轴没有臂角。 */
 #define IK_ANALYTIC6_JOINTS         6U
-#define IK_ANALYTIC6_BRANCH_COUNT   8U      /* 待定：球腕六轴通常是 8 组（肩/肘/腕各二选一） */
+#define IK_ANALYTIC6_BRANCH_COUNT   IK_ANALYTIC_BRANCH_COUNT   /* 肩 / 肘 / 腕各二选一，共 8 组 */
 
-/* 从 DH 表提取的几何参数。构型确定前没有内容，仅占位 */
+/* 从 DH 表提取的几何参数 */
 typedef struct {
     float a2_m;                                 /* 大臂长：DH[2].a */
     float a3_m;                                 /* 肘偏置：DH[3].a */
@@ -29,31 +27,29 @@ typedef struct {
     float theta_offset_rad[IK_ANALYTIC6_JOINTS];/* 各关节 theta 零位偏置 */
 } IkAnalytic6Param_t;
 
-typedef enum {
-    IK_ANALYTIC6_OK = 0,
-    IK_ANALYTIC6_OUT_OF_REACH,
-    IK_ANALYTIC6_BAD_PARAM,
-    IK_ANALYTIC6_UNSUPPORTED        /* 六轴解析解尚未实现 */
-} IkAnalytic6Status_t;
+/* 旧名字别名 */
+typedef IkAnalyticStatus_t IkAnalytic6Status_t;
+typedef IkAnalyticResult_t IkAnalytic6Result_t;
+#define IK_ANALYTIC6_OK             IK_ANALYTIC_OK
+#define IK_ANALYTIC6_OUT_OF_REACH   IK_ANALYTIC_OUT_OF_REACH
+#define IK_ANALYTIC6_BAD_PARAM      IK_ANALYTIC_BAD_PARAM
+#define IK_ANALYTIC6_UNSUPPORTED    IK_ANALYTIC_UNSUPPORTED
 
-typedef struct {
-    IkAnalytic6Status_t status;
-    float q_deg[IK_ANALYTIC6_JOINTS];
-} IkAnalytic6Result_t;
-
-/* DH 表是否属于本模块支持的六轴构型。当前恒为 false */
+/* DH 表是否属于本模块支持的六轴构型 */
 bool IkAnalytic6_IsSupported(const DH_Param_t table[IK_ANALYTIC6_JOINTS]);
 
-/* 从 DH 表提取几何参数。当前恒返回 false，out 不写 */
+/* 从 DH 表提取几何参数，不是支持的构型返回 false，out 不写 */
 bool IkAnalytic6_MakeParam(const DH_Param_t table[IK_ANALYTIC6_JOINTS], IkAnalytic6Param_t *out);
 
-/* 由当前关节角判断所在分支编号 0..IK_ANALYTIC6_BRANCH_COUNT-1。当前恒返回 false，out 不写 */
+/* 由当前关节角判断所在分支，写 valid = true 的分支 */
 bool IkAnalytic6_ComputeBranch(const DH_Param_t table[IK_ANALYTIC6_JOINTS],
-                               const float q_deg[IK_ANALYTIC6_JOINTS], uint8_t *out_branch);
+                               const float q_deg[IK_ANALYTIC6_JOINTS], IkAnalyticBranch_t *out_branch);
 
-/* 给定末端位姿（基座系，m）和分支编号求六个关节角，不处理关节限位。当前恒返回 UNSUPPORTED，q_deg 全 0 */
-void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4], uint8_t branch,
-                       IkAnalytic6Result_t *out);
+/* 给定末端位姿（基座系，m，不含 TCP）和分支求六个关节角，不处理关节限位。
+ * 失败时 status 非 OK，q_deg 全 0 */
+void IkAnalytic6_Solve(const IkAnalytic6Param_t *param, const float target[4][4],
+                       const IkAnalyticBranch_t *branch, float hold_j0_deg, float shoulder_radius_m,
+                       float wrist_angle_deg, IkAnalyticResult_t *out);
 
 #ifdef __cplusplus
 }
