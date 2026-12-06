@@ -745,8 +745,11 @@ void Arm_UpdateTarget(Arm_t *arm)
         Arm_UpdateAuto2Target(arm);
         break;
 
-    case ARM_ENABLE:
     case ARM_AUTO1:
+        Arm_UpdateAuto1Target(arm);
+        break;
+
+    case ARM_ENABLE:
         if (arm->host.ctrl_align_pending != 0U)
         {
             Arm_AlignJointTarget(arm);

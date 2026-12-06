@@ -76,6 +76,11 @@ typedef enum {
 #define ARM_FORCE_TEST_TORQUE_NM          0.5f
 #define ARM_FORCE_TEST_LIMIT_MARGIN_DEG   2.0f
 
+/* ARM_AUTO1 前馈力：沿 AUTO1 估计的 core_z 正方向的力幅值（N），经 TCP 目标力映射到关节力矩，叠加在重力前馈 + PD 之上 */
+#ifndef ARM_AUTO1_FF_FORCE_N
+#define ARM_AUTO1_FF_FORCE_N              3.0f
+#endif
+
 /* ARM_IK 遥控器输入：满杆速度 0.05 m/s、5 deg/s，按 2 ms 周期折算为单周期步长。
  * 定位模式 CH1=x、CH2=y、CH3=z；姿态模式 CH0=roll、CH3=pitch、CH2=yaw。 */
 #define ARM_IK_RC_POS_STEP_M              0.0001f
@@ -168,6 +173,28 @@ typedef struct {
     float max_pos_err_m;    /* 位置误差超过该值时暂停推进圆周角 */
 } ArmAuto2Param_t;
 
+/* ARM_AUTO1：科技核心初始对准 + 沿科技核心 z 轴直线探测（见 arm_auto.c 顶部设计说明）。
+ * core_x 入口锁存 = 当时 TCP_Z；z0 为入口在重力轴/core_x 平面内算出的 core_z 初始方向；
+ * 此后只有绕 core_x 的夹角 theta 用标量 EKF 估计（方向观测 atan2 精确反解后对 theta 线性）。
+ * r 在 AUTO1 内固定不更新，供 AUTO2/AUTO3 继续融合。 */
+typedef struct {
+    float r0_m;              /* 入口时抓取距离初始值（如 0.075f），AUTO1 内不再更新 */
+    float rate_mps;          /* CH1 满杆时沿 core_z 正方向的指令线速度（只有这一个方向能动） */
+    float theta_q;           /* theta 的过程噪声方差（每周期累加到 p_theta） */
+    float theta_r0;          /* theta 的观测噪声方差（R） */
+    float min_travel_m;      /* 位移小于该值时方向观测太不可靠，跳过本周期的角度更新 */
+    float max_pos_err_m;     /* 位置误差超过该值时暂停继续推进（无法后退，只能停） */
+    float ff_force_n;        /* CH1 推进时沿 core_z 正方向的前馈力（N），<=0 回退到 ARM_AUTO1_FF_FORCE_N */
+    /* 以下用于 AUTO2/AUTO3：O(r) = entry_pos_m + (origin_offset_m - grasp_offset_m - 2r) * core_x
+     * [AUTO2 另加 auto2.center_z_m * core_z_entry]；r 的标量 KF（AUTO2/AUTO3 共用同一条估计，连续融合） */
+    float origin_offset_m;   /* 科技核心坐标系原点沿 core_x 的偏移（如 0.100f） */
+    float grasp_offset_m;    /* O2/O3 圆心相对原点沿 core_x 的偏移（如 0.069f） */
+    float r_q;               /* r 的过程噪声方差（每周期累加到 p_r） */
+    float r_r0;              /* r 的观测噪声方差 */
+    float r_p0;              /* r 的初始（先验）方差，AUTO1 入口写入 p_r */
+    uint8_t r_fixed;         /* 1：r 固定为 r0_m，AUTO2/AUTO3 不再估计；0：标量 KF 持续融合 */
+} ArmAuto1Param_t;
+
 /* 轨迹规划参数，ARM_TRAJ / ARM_TRAJ_CART 共用 */
 typedef struct {
     float duration_s;                       /* ARM_TRAJ 最小总耗时 T（秒），所有关节共用；峰值速度 = 1.5 * 该关节位移 / T，必须 > 0。
@@ -223,6 +250,7 @@ typedef struct {
     ArmGravityParam_t gravity;              //重力补偿参数
     ArmAuto3Param_t auto3;                  //ARM_AUTO3 绕杆圆周参数
     ArmAuto2Param_t auto2;                  //ARM_AUTO2 圆周参数
+    ArmAuto1Param_t auto1;                  //ARM_AUTO1 科技核心初始对准参数
     ArmIkParam_t ik;                        //IK参数
     ArmTrajParam_t traj;                    //轨迹规划参数
 } ArmParam_t;
@@ -418,13 +446,38 @@ typedef struct {
     float axis[3];                  /* 杆轴方向 a_d，基座系，进入时锁存 */
     float e1[3];                    /* 与 a_d 垂直的单位向量（进入时 TCP 的 X 轴） */
     float e2[3];                    /* a_d × e1 */
-    float center[3];                /* 杆轴线上离 TCP 最近的点 */
+    float base_pos_m[3];            /* 进入本状态时的科技核心原点（= 当时 TCP 位置，基座系），O(r) 的基准点 */
     float p0_rel[3];                /* 进入时 TCP 相对圆心的向量 */
     float pos_err_m;                /* 上一步位置误差 */
     float rot_err_rad;              /* 上一步杆轴方向误差 */
     float r0[3][3];                 /* 进入时 TCP 姿态（基座系）；AUTO2 的姿态目标 = Rot(axis, phi) * r0 */
     float body_axis[3];             /* 转轴在进入时 TCP 系下的表示（锁存）：约束 R_tcp * body_axis 保持等于 axis */
 } ArmAuto3_t;
+
+/* 贯穿 ARM_AUTO1 → ARM_AUTO2 → ARM_AUTO3 的科技核心交互状态，只有重新进入 ARM_AUTO1 才清零重新初始化。
+ * core_x / e1 / e2：core_x 的固定正交基（入口锁存，全程不变，用于 5 维 DLS 的轴向对齐两行）；
+ * z0：入口算出的 core_z 初始方向；theta_rad / p_theta：core_z 相对 z0 绕 core_x 转过的角度估计（标量 EKF，仅 AUTO1 更新）；
+ * r_m / p_r：抓取距离估计（标量 KF，AUTO1 内冻结，AUTO2/AUTO3 继续融合，当前尚未接入）。 */
+typedef struct {
+    uint8_t align_pending;   /* 1：下个周期需要重新对齐关节目标 + 重新初始化 core_x/z0/r（只在 AUTO1 入口置 1） */
+    uint8_t ready;           /* core_x/z0/r 是否已完成初始化（core_x 与重力轴平行等退化情况下为 0） */
+    float core_x[3];
+    float e1[3];
+    float e2[3];
+    float z0[3];
+    float z_lock[3];          /* AUTO2 入口锁存的 core_z（= Rot(core_x, theta_final) * z0），AUTO3 转轴沿用它 */
+    float core_y[3];         /* AUTO2 入口锁存：core_y = z_lock × core_x，AUTO2 的转轴 */
+    float phi2_rad;          /* 离开 AUTO2 时锁存的最终 phi（状态切换会清零 auto2.phi_rad，所以单独存一份），AUTO3 入口据此转出 x1、z1 */
+    float core_x1[3];        /* 进入 AUTO3 时锁存：core_x 随 AUTO2 转过 phi 之后的方向（x1），AUTO3 圆心偏移用 */
+    float z1[3];             /* 进入 AUTO3 时锁存：core_z 转过之后的方向（z1），AUTO3 转轴 */
+    float entry_pos_m[3];
+    float theta_rad;
+    float p_theta;
+    float r_m;
+    float p_r;
+    float s_m;               /* AUTO1 内沿 core_z 已推进的指令位移，由 CH1 积分 */
+    float pos_err_m;
+} ArmAutoCore_t;
 
 /*--------------------------------------夹爪--------------------------------------*/
 typedef enum {
@@ -471,6 +524,7 @@ typedef struct {
     float rod_axis[3];                          //每次进入 AUTO2 刷新：进入时 TCP -Z（基座系），作为 AUTO3 转轴
     uint8_t rod_axis_valid;
     uint8_t auto_gripper_armed;                 //AUTO1/2/3 CH4 夹爪触发：回到释放区后才允许下一次
+    ArmAutoCore_t auto_core;                    //贯穿 AUTO1→AUTO2→AUTO3 的科技核心交互状态（EKF）
 } Arm_t;
 
 /* 实际关节数，以及全部关节的位掩码（掩码是 uint8，关节数最多 8） */
