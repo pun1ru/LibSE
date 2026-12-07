@@ -119,7 +119,7 @@ static void LKMotor_SendSimple(Motor_t *base, uint8_t command)
     LKMotor_SendFrame(motor, data);
 }
 
-static void LKMotor_SchedulePositionFeedback(LKMotor_t *motor)
+static void LKMotor_ScheduleFeedback(LKMotor_t *motor)
 {
     const uint32_t phase = motor->motor_config.motor_id;
     const uint32_t state2_phase = phase + 3U;
@@ -127,8 +127,7 @@ static void LKMotor_SchedulePositionFeedback(LKMotor_t *motor)
     uint8_t data[8] = {0};
     const uint32_t cycle = ++motor->position_poll_counter;
 
-    /* At a 2 ms control period the absolute angle is refreshed every cycle.
-     * State2 and error are lower-rate maintenance fields. */
+    /* Refresh position every cycle; state and error are lower-rate fields. */
     data[0] = LK_CMD_READ_MULTI_ANGLE;
     LKMotor_SendFrame(motor, data);
 
@@ -304,23 +303,12 @@ void LKMotor_SendCommand(LKMotor_t *motor)
         return;
     }
     LKMotor_SendFrame(motor, data);
-    if (command->control_mode == MODE_POSITION)
-    {
-        LKMotor_SchedulePositionFeedback(motor);
-    }
+    LKMotor_ScheduleFeedback(motor);
 }
 
 void LKMotor_RequestFeedback(LKMotor_t *motor)
 {
-    if (motor->base.motorcmd.control_mode == MODE_POSITION)
-    {
-        LKMotor_SchedulePositionFeedback(motor);
-        return;
-    }
-
-    uint8_t data[8] = {0};
-    data[0] = LK_CMD_READ_MULTI_ANGLE;
-    LKMotor_SendFrame(motor, data);
+    LKMotor_ScheduleFeedback(motor);
 }
 
 void LKMotor_Feedback(LKMotor_t *motor, const uint8_t data[8], uint32_t rec_id)

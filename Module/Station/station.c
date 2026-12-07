@@ -76,17 +76,7 @@ bool Station_Init(Station_t *station, const StationConfig_t *config)
 
     for (uint8_t i = 0U; i < STATION_JOINT_COUNT; ++i)
     {
-        const LKMotorConfig_t motor_config =
-        {
-            .model = LK_MG8016_I6,
-            .motor_id = config->motor.motor_id[i],
-            .feedback_id = 0U,
-            .zero_point = config->param.zero_point[i],
-            .inverse = config->param.direction[i] < 0,
-            .control_mode = MODE_TORQUE,
-        };
-
-        LKMotor_Init(config->motor.joint[i], config->periph.can[i]->can, &motor_config);
+        /* 电机由应用层 motor_init.c 创建，这里只绑定反馈 */
         if (Motor_BindCan(&config->motor.joint[i]->base, config->periph.can[i]) != pdPASS)
         {
             memset(station, 0, sizeof(*station));
@@ -270,6 +260,7 @@ bool Station_CalibrateZero(Station_t *station)
 
         motor->zero_point = motor->feedback.encoder;
         station->config.param.zero_point[i] = motor->zero_point;
+        station->config.param.calibration_offset_deg[i] = 0.0f;
         station->observer.joint_deg[i] = 0.0f;
         station->observer.joint_omega_dps[i] = 0.0f;
         station->joint_ctrl[i].target_deg = 0.0f;
@@ -336,13 +327,13 @@ void Station_Run(Station_t *station)
 
     if (station->state == STATION_PROTECTED)
     {
-        Station_RequestFeedback(station);
+        /* 保护态持续发送零力矩，避免停留在上一次控制输出。 */
+        Station_StopOutput(station);
         return;
     }
     if (station->observer.feedback_valid_mask != STATION_ALL_JOINTS_MASK)
     {
         Station_StopOutput(station);
-        Station_RequestFeedback(station);
         return;
     }
     Station_PositionControl(station);

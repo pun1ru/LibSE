@@ -69,6 +69,7 @@ typedef struct {
     DH_Param_t dh[STATION_JOINT_COUNT];
     float end_to_tcp[4][4];
     uint16_t zero_point[STATION_JOINT_COUNT];
+    float calibration_offset_deg[STATION_JOINT_COUNT];
     int8_t direction[STATION_JOINT_COUNT];
     StationJointLimit_t limit[STATION_JOINT_COUNT];
     StationJointGain_t gain[STATION_JOINT_COUNT];

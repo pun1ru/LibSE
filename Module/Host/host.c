@@ -3,8 +3,6 @@
 #include <string.h>
 
 #include "bsp_dwt.h"
-#include "arm_kinematics.h"
-#include "ik_srs7.h"
 
 #define HOST_CRC8_POLY              0x07U
 #define HOST_CRC8_INIT              0x00U
@@ -24,6 +22,7 @@
 #define HOST_TEMP_MIN               (-128.0f)
 #define HOST_MILLISECONDS_PER_SECOND 1000U
 #define HOST_TASK_PERIOD_MS         2U
+#define HOST_DEVICE_ROLE            0U   /* station has no master/servant role */
 
 #define HOST_OFFSET_SOF0            0U
 #define HOST_OFFSET_SOF1            1U
@@ -207,29 +206,18 @@ static uint16_t Host_PackPayloadFrame(Host_t *host, uint8_t type, const uint8_t 
     return (uint16_t)(HOST_FRAME_OVERHEAD + length);
 }
 
-static void Host_PackJointRecord(const Arm_t *arm, uint8_t joint, uint8_t *out)
+static void Host_PackJointRecord(const Station_t *station, uint8_t joint, uint8_t *out)
 {
-    const Feedback_t *feedback = &arm->config.motor.joint[joint]->feedback;
-    const float direction = arm->config.param.direction[joint] < 0 ? -1.0f : 1.0f;
-    const uint8_t bit = (uint8_t)(1U << joint);
-    uint8_t flags = feedback->status != MOTOR_NO_FEEDBACK ? HOST_JOINT_FLAG_ONLINE : 0U;
+    const Feedback_t *feedback = &station->config.motor.joint[joint]->base.feedback;
+    const float direction = station->config.param.direction[joint] < 0 ? -1.0f : 1.0f;
+    const uint8_t flags = feedback->status != MOTOR_NO_FEEDBACK ? HOST_JOINT_FLAG_ONLINE : 0U;
 
-    if ((arm->state == ARM_HOST || arm->state == ARM_IK) &&
-        (arm->host.host_target_valid_mask & bit) != 0U)
-    {
-        flags |= HOST_JOINT_FLAG_HOST_TARGET_VALID;
-    }
-    if ((arm->state == ARM_HOST || arm->state == ARM_IK) &&
-        (arm->host.host_closed_loop_mask & bit) != 0U)
-    {
-        flags |= HOST_JOINT_FLAG_HOST_CLOSED_LOOP;
-    }
-
-    Host_PutFloat(out + HOST_REC_OFFSET_ANGLE, arm->observer.joint_deg[joint]);
-    Host_PutFloat(out + HOST_REC_OFFSET_VELOCITY, arm->observer.joint_omega_dps[joint]);
+    /* Station has no host-target mode yet: HOST_TARGET_VALID / HOST_CLOSED_LOOP stay 0. */
+    Host_PutFloat(out + HOST_REC_OFFSET_ANGLE, station->observer.joint_deg[joint]);
+    Host_PutFloat(out + HOST_REC_OFFSET_VELOCITY, station->observer.joint_omega_dps[joint]);
     Host_PutFloat(out + HOST_REC_OFFSET_TORQUE, feedback->torque_nm * direction);
-    Host_PutFloat(out + HOST_REC_OFFSET_TARGET, arm->joint_ctrl[joint].target_cmd_deg);
-    Host_PutFloat(out + HOST_REC_OFFSET_TORQUE_CMD, arm->joint_ctrl[joint].output);
+    Host_PutFloat(out + HOST_REC_OFFSET_TARGET, station->joint_ctrl[joint].target_deg);
+    Host_PutFloat(out + HOST_REC_OFFSET_TORQUE_CMD, station->joint_ctrl[joint].output_torque_nm);
     Host_PutU16(out + HOST_REC_OFFSET_ENCODER, feedback->encoder);
     out[HOST_REC_OFFSET_STATUS] = (uint8_t)feedback->status;
     out[HOST_REC_OFFSET_ERROR_ID] = feedback->error_id;
@@ -240,27 +228,14 @@ static void Host_PackJointRecord(const Arm_t *arm, uint8_t joint, uint8_t *out)
 
 static void Host_PackJointState(Host_t *host, uint8_t *payload)
 {
-    const Arm_t *arm = host->arm;
+    const Station_t *station = host->station;
     const uint32_t now_ms = Host_NowMs();
     uint16_t flags = 0U;
     uint16_t age = HOST_CMD_AGE_NONE;
 
-    if (arm->host.rc_online != 0U)
-    {
-        flags |= HOST_FLAG_RC_ONLINE;
-    }
     if (host->ever_rx != 0U && Host_ElapsedMs(now_ms, host->last_rx_ms) <= HOST_LINK_TIMEOUT_MS)
     {
         flags |= HOST_FLAG_HOST_LINK_OK;
-    }
-    if (arm->host.ctrl_align_pending != 0U || arm->host.host_align_pending != 0U)
-    {
-        flags |= HOST_FLAG_CTRL_ALIGNING;
-    }
-    if ((arm->state == ARM_HOST || arm->state == ARM_IK) &&
-        arm->host.host_closed_loop_mask != 0U)
-    {
-        flags |= HOST_FLAG_HOST_CLOSED_LOOP;
     }
     if (host->ever_cmd != 0U)
     {
@@ -269,69 +244,34 @@ static void Host_PackJointState(Host_t *host, uint8_t *payload)
     }
 
     Host_PutU32(payload + HOST_HEAD_OFFSET_TIME, (uint32_t)DWT_GetTimeline_us());
-    payload[HOST_HEAD_OFFSET_ARM_STATE] = (uint8_t)arm->state;
-    payload[HOST_HEAD_OFFSET_COUNT] = arm->config.param.joint_count;
+    payload[HOST_HEAD_OFFSET_ARM_STATE] = (uint8_t)station->state;
+    payload[HOST_HEAD_OFFSET_COUNT] = STATION_JOINT_COUNT;
     payload[HOST_HEAD_OFFSET_REC_SIZE] = HOST_JOINT_RECORD_SIZE;
     payload[HOST_HEAD_OFFSET_RESERVED] = 0U;
     Host_PutU16(payload + HOST_HEAD_OFFSET_FLAGS, flags);
     Host_PutU16(payload + HOST_HEAD_OFFSET_CMD_AGE, age);
 
-    for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
+    for (uint8_t i = 0U; i < STATION_JOINT_COUNT; ++i)
     {
-        Host_PackJointRecord(arm, i, payload + HOST_JOINT_STATE_HEAD_SIZE + i * HOST_JOINT_RECORD_SIZE);
+        Host_PackJointRecord(station, i, payload + HOST_JOINT_STATE_HEAD_SIZE + i * HOST_JOINT_RECORD_SIZE);
     }
 }
 
 static void Host_PackArmPosture(Host_t *host, uint8_t *payload)
 {
-    const Arm_t *arm = host->arm;
-    IkSrs7Branch_t branch;
-    IkSrs7Param_t srs;
-    float psi_deg = 0.0f;
-    float target_pos[3] = {0.0f, 0.0f, 0.0f};
-    float target_euler[3] = {0.0f, 0.0f, 0.0f};
-    uint8_t flags = 0U;
-    bool branch_valid = arm->ik_topology == IK_TOPO_SRS7 &&   /* 臂角和分支只有 SRS7 构型才有 */
-                        IkSrs7_ComputeBranch(arm->config.param.dh, arm->observer.joint_deg,
-                                                 &branch);
-    bool psi_valid = branch_valid && IkSrs7_MakeSrsParam(arm->config.param.dh, &srs) &&
-                     IkSrs7_ComputeArmAngle(arm->config.param.dh, &srs,
-                                                arm->observer.joint_deg, &psi_deg);
-    bool target_valid = Arm_GetIkTargetTcpPose(arm, target_pos, target_euler);
+    const StationObserver_t *observer = &host->station->observer;
 
+    /* Same 72-byte layout as the arm. No SRS branch / arm angle / IK target on the station. */
     memset(payload, 0, HOST_ARM_POSTURE_SIZE);
-    payload[HOST_POSTURE_OFFSET_BRANCH] =
-        branch_valid ? IkSrs7_BranchIndex(&branch) : 0xFFU;
-    if (psi_valid)
-    {
-        flags |= HOST_POSTURE_FLAG_VALID;
-    }
-    if (arm->ik.active != 0U)
-    {
-        flags |= HOST_POSTURE_FLAG_IK_ACTIVE;
-        if (arm->ik_type == ARM_IK_TYPE_NUMERIC)
-        {
-            flags |= HOST_POSTURE_FLAG_NUMERIC_IK;
-        }
-    }
-    payload[HOST_POSTURE_OFFSET_FLAGS] = flags;
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_PSI, psi_deg);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_X, arm->observer.tcp_position_m[0]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_Y, arm->observer.tcp_position_m[1]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_Z, arm->observer.tcp_position_m[2]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_ROLL, arm->observer.tcp_euler_deg[0]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_PITCH, arm->observer.tcp_euler_deg[1]);
-    Host_PutFloat(payload + HOST_POSTURE_OFFSET_YAW, arm->observer.tcp_euler_deg[2]);
-    payload[HOST_POSTURE_OFFSET_TARGET_VALID] = target_valid ? 1U : 0U;
-    if (target_valid)
-    {
-        Host_PutFloat(payload + HOST_POSTURE_OFFSET_TARGET_X, target_pos[0]);
-        Host_PutFloat(payload + HOST_POSTURE_OFFSET_TARGET_Y, target_pos[1]);
-        Host_PutFloat(payload + HOST_POSTURE_OFFSET_TARGET_Z, target_pos[2]);
-        Host_PutFloat(payload + HOST_POSTURE_OFFSET_TARGET_ROLL, target_euler[0]);
-        Host_PutFloat(payload + HOST_POSTURE_OFFSET_TARGET_PITCH, target_euler[1]);
-        Host_PutFloat(payload + HOST_POSTURE_OFFSET_TARGET_YAW, target_euler[2]);
-    }
+    payload[HOST_POSTURE_OFFSET_BRANCH] = 0xFFU;
+    payload[HOST_POSTURE_OFFSET_FLAGS] = observer->tcp_pose_valid != 0U ? HOST_POSTURE_FLAG_VALID : 0U;
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_X, observer->tcp_position_m[0]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_Y, observer->tcp_position_m[1]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_Z, observer->tcp_position_m[2]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_ROLL, observer->tcp_euler_deg[0]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_PITCH, observer->tcp_euler_deg[1]);
+    Host_PutFloat(payload + HOST_POSTURE_OFFSET_YAW, observer->tcp_euler_deg[2]);
+    payload[HOST_POSTURE_OFFSET_TARGET_VALID] = 0U;
 }
 
 static void Host_DropRxPrefix(Host_t *host, uint16_t count)
@@ -605,7 +545,7 @@ static bool Host_ParamInfo(uint8_t joint_count, uint16_t param_id, uint8_t *type
 static bool Host_ParamValue(const Host_t *host, uint16_t param_id, uint8_t index, uint8_t *type,
                             uint8_t *value)
 {
-    const Arm_t *arm = host->arm;
+    const StationParam_t *param = &host->station->config.param;
 
     memset(value, 0, 4U);
     switch (param_id)
@@ -627,34 +567,34 @@ static bool Host_ParamValue(const Host_t *host, uint16_t param_id, uint8_t index
         Host_PutU16(value, 0U);
         break;
     case HOST_PARAM_ZERO_POINT:
-        Host_PutU16(value, arm->config.param.zero_point[index]);
+        Host_PutU16(value, param->zero_point[index]);
         break;
     case HOST_PARAM_DIRECTION:
-        value[0] = (uint8_t)(int8_t)arm->config.param.direction[index];
+        value[0] = (uint8_t)(int8_t)param->direction[index];
         break;
     case HOST_PARAM_LIMIT_MIN:
-        Host_PutFloat(value, arm->config.param.limit[index].min_deg);
+        Host_PutFloat(value, param->limit[index].min_deg);
         break;
     case HOST_PARAM_LIMIT_MAX:
-        Host_PutFloat(value, arm->config.param.limit[index].max_deg);
+        Host_PutFloat(value, param->limit[index].max_deg);
         break;
     case HOST_PARAM_GAIN_KP:
-        Host_PutFloat(value, arm->config.param.gain[index].kp);
+        Host_PutFloat(value, param->gain[index].kp);
         break;
     case HOST_PARAM_GAIN_KI:
-        Host_PutFloat(value, arm->config.param.gain[index].ki);
+        Host_PutFloat(value, param->gain[index].ki);
         break;
     case HOST_PARAM_GAIN_KD:
-        Host_PutFloat(value, arm->config.param.gain[index].kd);
+        Host_PutFloat(value, param->gain[index].kd);
         break;
     case HOST_PARAM_GAIN_D_ALPHA:
-        Host_PutFloat(value, arm->config.param.gain[index].d_alpha);
+        Host_PutFloat(value, param->gain[index].d_alpha);
         break;
     case HOST_PARAM_GAIN_SUM_MAX:
-        Host_PutFloat(value, arm->config.param.gain[index].sum_error_max);
+        Host_PutFloat(value, param->gain[index].sum_error_max);
         break;
     case HOST_PARAM_GAIN_OUTPUT_MAX:
-        Host_PutFloat(value, arm->config.param.gain[index].output_max);
+        Host_PutFloat(value, param->gain[index].output_max);
         break;
     case HOST_PARAM_HOST_TORQUE_LIMIT:
         Host_PutFloat(value, 0.0f);
@@ -667,19 +607,19 @@ static bool Host_ParamValue(const Host_t *host, uint16_t param_id, uint8_t index
 
         if (col == 0U)
         {
-            dh_value = arm->config.param.dh[row].alpha_deg;
+            dh_value = param->dh[row].alpha_deg;
         }
         else if (col == 1U)
         {
-            dh_value = arm->config.param.dh[row].a_m;
+            dh_value = param->dh[row].a_m;
         }
         else if (col == 2U)
         {
-            dh_value = arm->config.param.dh[row].d_m;
+            dh_value = param->dh[row].d_m;
         }
         else
         {
-            dh_value = arm->config.param.dh[row].theta_offset_deg;
+            dh_value = param->dh[row].theta_offset_deg;
         }
         Host_PutFloat(value, dh_value);
         break;
@@ -710,7 +650,7 @@ static void Host_ProcessParamRead(Host_t *host, const HostRequest_t *request)
     {
         param_id = Host_GetU16(request->payload);
         index = request->payload[2];
-        if (Host_ParamInfo(host->arm->config.param.joint_count, param_id, &type, &count, &access) && index < count)
+        if (Host_ParamInfo(STATION_JOINT_COUNT, param_id, &type, &count, &access) && index < count)
         {
             if (Host_ParamValue(host, param_id, index, &type, value))
             {
@@ -758,21 +698,19 @@ static void Host_ProcessSetTarget(Host_t *host, const HostRequest_t *request)
     target_deg = Host_GetFloat(request->payload + 4U);
     if (action == HOST_TARGET_ACTION_STOP_ALL)
     {
-        Arm_StopHostControl(host->arm);
+        /* No host control on the station yet, so there is nothing to stop. */
         accepted = true;
     }
     else if (action == HOST_TARGET_ACTION_SET_OPEN || action == HOST_TARGET_ACTION_SET_CLOSED)
     {
-        const uint8_t flags = request->payload[2];
-        const bool multi_turn = (flags & HOST_TARGET_FLAG_MULTI_TURN) != 0U;
-
-        if (joint < host->arm->config.param.joint_count &&
-            (flags & (uint8_t)~HOST_TARGET_FLAG_MULTI_TURN) == 0U && request->payload[3] == 0U)
+        /* Serial torque / position control is not enabled on the station. */
+        (void)joint;
+        (void)target_deg;
+        if ((request->flags & HOST_FRAME_FLAG_ACK_REQ) != 0U)
         {
-            accepted = Arm_SetHostTarget(host->arm, joint, target_deg,
-                                         action == HOST_TARGET_ACTION_SET_CLOSED,
-                                         multi_turn) == ARM_HOST_TARGET_OK;
+            Host_MakeAck(host, request, HOST_ACK_RESULT_UNSUPPORTED, 0U);
         }
+        return;
     }
     else
     {
@@ -812,9 +750,9 @@ static void Host_ProcessRequest(Host_t *host, const HostRequest_t *request)
         break;
     case HOST_MSG_DEVICE_INFO_REQ:
         payload[0] = HOST_FRAME_VERSION;
-        payload[1] = host->arm->config.param.joint_count;
+        payload[1] = STATION_JOINT_COUNT;
         payload[2] = HOST_JOINT_RECORD_SIZE;
-        payload[3] = (uint8_t)host->arm->config.state.role;
+        payload[3] = HOST_DEVICE_ROLE;
         Host_PutU16(payload + 4U, HOST_FRAME_MAX_SIZE);
         Host_PutU16(payload + 6U, (uint16_t)(HOST_MILLISECONDS_PER_SECOND /
                                              (HOST_TASK_PERIOD_MS * host->config.param.state_divider)));
@@ -822,7 +760,7 @@ static void Host_ProcessRequest(Host_t *host, const HostRequest_t *request)
         Host_PutU16(payload + 10U, HOST_LINK_TIMEOUT_MS);
         Host_PutU16(payload + 12U, 0U);
         Host_PutU16(payload + 14U, 1U);
-        memcpy(payload + 16U, "7axisArm", 8U);
+        memcpy(payload + 16U, "station\0", 8U);
         Host_QueueReply(host, request, HOST_MSG_DEVICE_INFO, payload, HOST_DEVICE_INFO_SIZE);
         break;
     case HOST_MSG_PARAM_READ:
@@ -843,25 +781,18 @@ static void Host_ProcessRequest(Host_t *host, const HostRequest_t *request)
 static void Host_ProcessCommands(Host_t *host)
 {
     HostRequest_t request;
-    const uint32_t now_ms = Host_NowMs();
 
     while (Host_PopRequest(host, &request))
     {
         Host_ProcessRequest(host, &request);
     }
-
-    if (host->arm->state == ARM_HOST && host->arm->host.host_closed_loop_mask != 0U &&
-        (host->ever_rx == 0U || Host_ElapsedMs(now_ms, host->last_rx_ms) > HOST_LINK_TIMEOUT_MS))
-    {
-        Arm_StopHostControl(host->arm);
-    }
 }
 
-void Host_Init(Host_t *host, const HostConfig_t *config, Arm_t *arm)
+void Host_Init(Host_t *host, const HostConfig_t *config, Station_t *station)
 {
     memset(host, 0, sizeof(*host));
     host->config = *config;
-    host->arm = arm;
+    host->station = station;
     if (host->config.param.state_divider == 0U)
     {
         host->config.param.state_divider = 1U;
@@ -912,7 +843,7 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart)
 
     Host_PackJointState(host, host->joint_payload);
     length = Host_PackPayloadFrame(host, HOST_MSG_JOINT_STATE, host->joint_payload,
-                                   (uint16_t)HOST_JOINT_STATE_SIZE_OF(host->arm->config.param.joint_count));
+                                   (uint16_t)HOST_JOINT_STATE_SIZE_OF(STATION_JOINT_COUNT));
     if (UART_TransmitDMAEx(uart, host->frame, length) != HAL_OK)
     {
         host->drop_count++;

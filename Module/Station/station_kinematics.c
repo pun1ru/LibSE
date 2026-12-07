@@ -13,9 +13,10 @@ void Station_UpdateObservation(Station_t *station)
         const float direction = Motor_Direction(motor);
 
         Motor_UpdateFeedbackStatus(motor);
-        /* LK 的编码器角/多圈角是电机轴侧，速度已在驱动层折算到输出轴。 */
+        /* LK 角度反馈直接作为关节角使用；速度已在驱动层按减速比折算。 */
         observer->joint_deg[i] =
-            direction * motor->feedback.multi_angle_deg / motor->gear_ratio;
+            direction * motor->feedback.multi_angle_deg +
+            station->config.param.calibration_offset_deg[i];
         observer->joint_omega_dps[i] =
             direction * motor->feedback.omega_rads * MOTOR_RAD_TO_DEG;
         if (motor->feedback_angle_valid != 0U &&
