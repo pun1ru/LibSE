@@ -303,12 +303,25 @@ void LKMotor_SendCommand(LKMotor_t *motor)
         return;
     }
     LKMotor_SendFrame(motor, data);
-    LKMotor_ScheduleFeedback(motor);
+    /* 不能在所有控制模式后都调度反馈：力矩/电流帧后紧跟查询帧，
+     * 不然 LK 的力矩控制会有问题。只有位置模式在这里主动刷新反馈。 */
+    if (command->control_mode == MODE_POSITION)
+    {
+        LKMotor_ScheduleFeedback(motor);
+    }
 }
 
 void LKMotor_RequestFeedback(LKMotor_t *motor)
 {
-    LKMotor_ScheduleFeedback(motor);
+    if (motor->base.motorcmd.control_mode == MODE_POSITION)
+    {
+        LKMotor_ScheduleFeedback(motor);
+        return;
+    }
+
+    uint8_t data[8] = {0};
+    data[0] = LK_CMD_READ_MULTI_ANGLE;
+    LKMotor_SendFrame(motor, data);
 }
 
 void LKMotor_Feedback(LKMotor_t *motor, const uint8_t data[8], uint32_t rec_id)
