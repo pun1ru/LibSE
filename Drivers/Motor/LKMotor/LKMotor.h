@@ -13,6 +13,8 @@
 #define LK_MF_CURRENT_PER_LSB      (33.0f / 4096.0f)
 #define LK_MG_CURRENT_PER_LSB      (66.0f / 4096.0f)
 #define LK_ANGLE_DEGREE_PER_LSB    0.01f
+/* All LK models use the same speed path: the API uses output-shaft speed,
+ * while the CAN protocol uses motor-shaft speed. */
 #define LK_SPEED_DPS_PER_LSB       1.0f
 #define LK_SPEED_COMMAND_SCALE     100.0f
 

@@ -32,32 +32,39 @@ typedef struct {
     float current_per_lsb;      /* iq 的 A/LSB，MG 66/4096，MF 33/4096 */
     float torque_constant;      /* 电流到力矩的系数 N*m/A，直接使用，不再乘减速比 */
     float gear_ratio;
-    float iq_per_nm;            /* 1 N*m 对应的 iq 原始值，力矩模式用它换算 */
+    float iq_per_nm;
 } LKModelParam_t;
 
-#define LK_IQ_PER_NM(torque_constant, current_per_lsb) (1.0f / ((torque_constant) * (current_per_lsb)))
+#define LK_IQ_PER_NM(torque_constant, current_per_lsb) \
+    (1.0f / ((torque_constant) * (current_per_lsb)))
 
 /* 扭矩常数取选型册规格表，直接使用，不乘减速比 */
 static const LKModelParam_t lkModelParams[LK_MODEL_COUNT] =
 {
     [LK_MG6012E_I8] = {LK_MG_CURRENT_PER_LSB, LK_MG6012E_I8_TORQUE_CONSTANT,
                        LK_MG6012E_I8_GEAR_RATIO,
-                       LK_IQ_PER_NM(LK_MG6012E_I8_TORQUE_CONSTANT, LK_MG_CURRENT_PER_LSB)},
+                       LK_IQ_PER_NM(LK_MG6012E_I8_TORQUE_CONSTANT,
+                                    LK_MG_CURRENT_PER_LSB)},
     [LK_MG5010E_I10] = {LK_MG_CURRENT_PER_LSB, LK_MG5010E_I10_TORQUE_CONSTANT,
                         LK_MG5010E_I10_GEAR_RATIO,
-                        LK_IQ_PER_NM(LK_MG5010E_I10_TORQUE_CONSTANT, LK_MG_CURRENT_PER_LSB)},
+                        LK_IQ_PER_NM(LK_MG5010E_I10_TORQUE_CONSTANT,
+                                     LK_MG_CURRENT_PER_LSB)},
     [LK_MF4015] = {LK_MF_CURRENT_PER_LSB, LK_MF4015_TORQUE_CONSTANT,
                    LK_MF4015_GEAR_RATIO,
-                   LK_IQ_PER_NM(LK_MF4015_TORQUE_CONSTANT, LK_MF_CURRENT_PER_LSB)},
+                   LK_IQ_PER_NM(LK_MF4015_TORQUE_CONSTANT,
+                                LK_MF_CURRENT_PER_LSB)},
     [LK_MF4005_25T] = {LK_MF_CURRENT_PER_LSB, LK_MF4005_25T_TORQUE_CONSTANT,
                        LK_MF4005_GEAR_RATIO,
-                       LK_IQ_PER_NM(LK_MF4005_25T_TORQUE_CONSTANT, LK_MF_CURRENT_PER_LSB)},
+                       LK_IQ_PER_NM(LK_MF4005_25T_TORQUE_CONSTANT,
+                                    LK_MF_CURRENT_PER_LSB)},
     [LK_MG8016_I6] = {LK_MG8016_I6_CURRENT_PER_LSB, LK_MG8016_I6_TORQUE_CONSTANT,
                       LK_MG8016_I6_GEAR_RATIO,
-                      LK_IQ_PER_NM(LK_MG8016_I6_TORQUE_CONSTANT, LK_MG8016_I6_CURRENT_PER_LSB)},
+                      LK_IQ_PER_NM(LK_MG8016_I6_TORQUE_CONSTANT,
+                                   LK_MG8016_I6_CURRENT_PER_LSB)},
     [LK_MF4005_40T] = {LK_MF_CURRENT_PER_LSB, LK_MF4005_40T_TORQUE_CONSTANT,
                        LK_MF4005_GEAR_RATIO,
-                       LK_IQ_PER_NM(LK_MF4005_40T_TORQUE_CONSTANT, LK_MF_CURRENT_PER_LSB)},
+                       LK_IQ_PER_NM(LK_MF4005_40T_TORQUE_CONSTANT,
+                                    LK_MF_CURRENT_PER_LSB)},
 };
 
 static uint16_t LKMotor_ReadU16(const uint8_t *data)
@@ -254,8 +261,10 @@ void LKMotor_SendCommand(LKMotor_t *motor)
         break;
     }
     case MODE_VELOCITY:
-        /* velocity: rad/s -> 0.01 dps/LSB */
-        setpoint = (int32_t)(command->velocity * MOTOR_RAD_TO_DEG *
+        /* Output-shaft rad/s -> motor-side 0.01 dps/LSB. */
+        setpoint = (int32_t)((motor->base.inverse ? -1.0f : 1.0f) *
+                             command->velocity * MOTOR_RAD_TO_DEG *
+                             motor->base.gear_ratio *
                              LK_SPEED_COMMAND_SCALE);
         data[0] = LK_CMD_SPEED_CONTROL;
         LKMotor_WriteU32(&data[4], (uint32_t)setpoint);
@@ -267,13 +276,15 @@ void LKMotor_SendCommand(LKMotor_t *motor)
         int64_t target_raw = motor->zero_angle_raw +
                              (int64_t)llroundf(target_motor_deg /
                                                LK_ANGLE_DEGREE_PER_LSB);
-        float max_speed_dps = fabsf(command->velocity * MOTOR_RAD_TO_DEG);
+        float max_motor_speed_dps =
+            fabsf(command->velocity * MOTOR_RAD_TO_DEG);
 
-        if (!(max_speed_dps >= 1.0f))
+        if (!(max_motor_speed_dps >= 1.0f))
         {
-            max_speed_dps = LK_POSITION_DEFAULT_OUTPUT_DPS;
+            max_motor_speed_dps = LK_POSITION_DEFAULT_OUTPUT_DPS;
         }
-        max_speed_dps = LKMotor_Limit(max_speed_dps, 65535.0f);
+        max_motor_speed_dps *= motor->base.gear_ratio;
+        max_motor_speed_dps = LKMotor_Limit(max_motor_speed_dps, 65535.0f);
 
         if (target_raw > INT32_MAX)
         {
@@ -285,7 +296,7 @@ void LKMotor_SendCommand(LKMotor_t *motor)
         }
         setpoint = (int32_t)target_raw;
         data[0] = LK_CMD_POSITION_LIMITED;
-        LKMotor_WriteU16(&data[2], (uint16_t)lroundf(max_speed_dps));
+        LKMotor_WriteU16(&data[2], (uint16_t)lroundf(max_motor_speed_dps));
         LKMotor_WriteU32(&data[4], (uint32_t)setpoint);
         break;
     }
