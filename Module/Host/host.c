@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "bsp_critical.h"
 #include "bsp_timer.h"
 
 #define HOST_CRC8_POLY              0x07U
@@ -294,12 +295,12 @@ static void Host_EnqueueRequest(Host_t *host, const uint8_t *frame, uint16_t tot
 
     (void)total;
 
-    saved = taskENTER_CRITICAL_FROM_ISR();
+    saved = BSP_CRITICAL_ENTER_FROM_ISR();
     next = (uint16_t)((host->rx_head + 1U) % HOST_RX_QUEUE_SIZE);
     if (next == host->rx_tail)
     {
         host->rx_drop_count++;
-        taskEXIT_CRITICAL_FROM_ISR(saved);
+        BSP_CRITICAL_EXIT_FROM_ISR(saved);
         return;
     }
 
@@ -314,7 +315,7 @@ static void Host_EnqueueRequest(Host_t *host, const uint8_t *frame, uint16_t tot
         memcpy(request->payload, frame + HOST_FRAME_HEADER_SIZE, request->length);
     }
     host->rx_head = next;
-    taskEXIT_CRITICAL_FROM_ISR(saved);
+    BSP_CRITICAL_EXIT_FROM_ISR(saved);
 }
 
 static void Host_ParseRxBuffer(Host_t *host)
@@ -421,7 +422,7 @@ static bool Host_PopRequest(Host_t *host, HostRequest_t *request)
 {
     bool available;
 
-    taskENTER_CRITICAL();
+    BSP_CRITICAL_ENTER();
     available = host->rx_tail != host->rx_head;
 
     if (available)
@@ -429,7 +430,7 @@ static bool Host_PopRequest(Host_t *host, HostRequest_t *request)
         *request = host->requests[host->rx_tail];
         host->rx_tail = (uint16_t)((host->rx_tail + 1U) % HOST_RX_QUEUE_SIZE);
     }
-    taskEXIT_CRITICAL();
+    BSP_CRITICAL_EXIT();
     return available;
 }
 

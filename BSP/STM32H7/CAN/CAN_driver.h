@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "fdcan.h"
+#include "../../bsp_critical.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "semphr.h"

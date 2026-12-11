@@ -3,6 +3,8 @@
 #include <stddef.h>
 
 #include "task.h"
+#include "bsp_critical.h"
+#include "bsp_timer.h"
 
 #include "algorism.h"
 
@@ -41,9 +43,9 @@ void Motor_UpdateFeedbackAngle(Motor_t *motor, float angle_rad)
 
 void Motor_UpdateFeedbackStatus(Motor_t *motor)
 {
-    uint32_t now_ms = HAL_GetTick();
+    uint32_t now_ms = BSP_Timer_GetTickMs();
 
-    taskENTER_CRITICAL();
+    BSP_CRITICAL_ENTER();
     if (motor->feedback.timestamp != motor->last_feedback_timestamp)
     {
         motor->last_feedback_timestamp = motor->feedback.timestamp;
@@ -57,7 +59,7 @@ void Motor_UpdateFeedbackStatus(Motor_t *motor)
         motor->feedback_angle_valid = 0U;
         motor->feedback.status = MOTOR_NO_FEEDBACK;
     }
-    taskEXIT_CRITICAL();
+    BSP_CRITICAL_EXIT();
 }
 
 /* 回调只做长度检查，交给电机自己的解析函数，不碰外部对象 */

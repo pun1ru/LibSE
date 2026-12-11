@@ -119,3 +119,8 @@ void BSP_Timer_Delay(float Delay)
     {
     }
 }
+
+uint32_t BSP_Timer_GetTickMs(void)
+{
+    return HAL_GetTick();
+}

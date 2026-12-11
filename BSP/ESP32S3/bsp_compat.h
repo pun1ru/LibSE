@@ -12,16 +12,6 @@
 #include "freertos/task.h"
 
 #include "../bsp_status.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/* 毫秒节拍，对应 HAL_GetTick() */
-uint32_t BSP_GetTickMs(void);
-
-#ifdef __cplusplus
-}
-#endif
+#include "../bsp_critical.h"
 
 #endif /* BSP_COMPAT_H */

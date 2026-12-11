@@ -30,6 +30,8 @@ uint64_t BSP_Timer_GetTimeline_us(void);
 void BSP_Timer_Delay(float Delay);
 void BSP_Timer_SysTimeUpdate(void);
 uint32_t BSP_Timer_GetCycle(void);
+/* 毫秒节拍，从系统启动算起，对应 STM32 的 HAL_GetTick() */
+uint32_t BSP_Timer_GetTickMs(void);
 float BSP_Timer_CycleToUs(uint32_t cycles);
 
 extern BSP_Timer_Time_t BSP_Timer_SysTime;

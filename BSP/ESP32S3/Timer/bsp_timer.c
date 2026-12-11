@@ -1,6 +1,7 @@
 #include "bsp_timer.h"
 
 #include "esp_cpu.h"
+#include "esp_timer.h"
 #include "esp_private/esp_clk.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
@@ -134,4 +135,9 @@ void BSP_Timer_Delay(float Delay)
 
     while ((uint32_t)(esp_cpu_get_cycle_count() - tickstart) < wait) {
     }
+}
+
+uint32_t BSP_Timer_GetTickMs(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
 }

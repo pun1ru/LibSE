@@ -9,11 +9,6 @@ static BSP_GPIO_ExtiCallback_t exti_callback[BSP_GPIO_EXTI_MAX];
 static void *exti_context[BSP_GPIO_EXTI_MAX];
 static uint8_t isr_service_installed;
 
-uint32_t BSP_GetTickMs(void)
-{
-    return (uint32_t)(esp_timer_get_time() / 1000);
-}
-
 /* 不用 GPIO_IS_VALID_GPIO：它内部的 >= 0 比较在无符号枚举上会触发 -Werror=type-limits */
 static uint8_t BSP_GPIO_IsValidNum(uint32_t num)
 {

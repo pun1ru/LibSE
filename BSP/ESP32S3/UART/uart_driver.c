@@ -1,5 +1,7 @@
 #include "uart_driver.h"
 
+#include "bsp_timer.h"
+
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -198,7 +200,7 @@ void UART_DispatchTx(UartInstance_t *uart)
 static void UART_HandleError(UartInstance_t *uart, uint32_t code)
 {
     uart->monitor.last_error_code = code;
-    uart->monitor.last_error_tick = BSP_GetTickMs();
+    uart->monitor.last_error_tick = BSP_Timer_GetTickMs();
     UartMonitor_RecordRxError(&uart->monitor);
     if (uart->on_error != NULL) {
         uart->on_error(uart->rx_context);
@@ -388,7 +390,7 @@ BSP_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
         UartMonitor_RecordTxError(&uart->monitor);
         return BSP_ERROR;
     }
-    uart->monitor.tx_start_tick = BSP_GetTickMs();
+    uart->monitor.tx_start_tick = BSP_Timer_GetTickMs();
     return BSP_OK;
 }
 
@@ -420,7 +422,7 @@ void UART_ResetStats(UartInstance_t *uart)
 
 void UART_MonitorPoll(void)
 {
-    uint32_t now = BSP_GetTickMs();
+    uint32_t now = BSP_Timer_GetTickMs();
 
     for (uint8_t i = 0U; i < UART_MAX_INSTANCES; ++i) {
         UartInstance_t *uart = uart_registry[i];

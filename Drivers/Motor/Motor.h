@@ -5,7 +5,6 @@
 #include <stdint.h>
 
 #include "CAN_driver.h"
-#include "fdcan.h"
 
 typedef enum {
     MODE_POSITION,  /* Position control mode */

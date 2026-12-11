@@ -3,6 +3,7 @@
 
 #include "usart.h"
 #include "../../bsp_status.h"
+#include "../../bsp_critical.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
