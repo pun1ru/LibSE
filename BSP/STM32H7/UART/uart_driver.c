@@ -187,14 +187,25 @@ void UART_DispatchTx(UartInstance_t *uart)
     }
 }
 
-HAL_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart)
+/* Convert an STM32 HAL status code to the BSP status code. */
+static BSP_StatusTypeDef UART_StatusFromHal(HAL_StatusTypeDef status)
+{
+    switch (status) {
+    case HAL_OK:      return BSP_OK;
+    case HAL_BUSY:    return BSP_BUSY;
+    case HAL_TIMEOUT: return BSP_TIMEOUT;
+    default:          return BSP_ERROR;
+    }
+}
+
+BSP_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart)
 {
     HAL_StatusTypeDef status;
     uint8_t *buffer;
 
     if (uart == NULL || uart->registered == 0U || uart->huart == NULL ||
         uart->rx_capacity == 0U || uart->rx_buffer[uart->active_buffer] == NULL) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
 
     uart->rx_auto_restart = 1U;
@@ -216,7 +227,7 @@ HAL_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart)
     } else {
         uart->rx_started = 0U;
     }
-    return status;
+    return UART_StatusFromHal(status);
 }
 
 void UART_StartReceive(UartInstance_t *uart)
@@ -224,25 +235,25 @@ void UART_StartReceive(UartInstance_t *uart)
     (void)UART_StartReceiveEx(uart);
 }
 
-HAL_StatusTypeDef UART_StopReceive(UartInstance_t *uart)
+BSP_StatusTypeDef UART_StopReceive(UartInstance_t *uart)
 {
     HAL_StatusTypeDef status;
 
     if (uart == NULL || uart->registered == 0U || uart->huart == NULL) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
     uart->rx_auto_restart = 0U;
     if (uart->rx_started == 0U) {
-        return HAL_OK;
+        return BSP_OK;
     }
     status = HAL_UART_AbortReceive(uart->huart);
     if (status == HAL_OK) {
         uart->rx_started = 0U;
     }
-    return status;
+    return UART_StatusFromHal(status);
 }
 
-HAL_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
+BSP_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
                                      const uint8_t *data,
                                      uint16_t size)
 {
@@ -251,10 +262,10 @@ HAL_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
     if (uart == NULL || uart->registered == 0U || uart->huart == NULL ||
         uart->tx_buffer == NULL || data == NULL || size == 0U ||
         size > UART_TX_BUFFER_SIZE) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
     if (uart->tx_busy != 0U || uart->huart->gState != HAL_UART_STATE_READY) {
-        return HAL_BUSY;
+        return BSP_BUSY;
     }
 
     memcpy(uart->tx_buffer, data, size);
@@ -268,7 +279,7 @@ HAL_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
         uart->tx_busy = 1U;
         uart->monitor.tx_start_tick = HAL_GetTick();
     }
-    return status;
+    return UART_StatusFromHal(status);
 }
 
 void UART_TransmitDMA(UartInstance_t *uart, const uint8_t *data,
@@ -305,7 +316,7 @@ static void UART_TryRestart(UartInstance_t *uart)
 
     uart->monitor.last_restart_tick = HAL_GetTick();
     uart->monitor.rx_restart_attempts++;
-    if (UART_StartReceiveEx(uart) != HAL_OK) {
+    if (UART_StartReceiveEx(uart) != BSP_OK) {
         uart->monitor.rx_restart_failures++;
     }
 }

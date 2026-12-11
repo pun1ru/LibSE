@@ -25,15 +25,15 @@ static uint8_t BSP_GPIO_IsValidPin(const BSP_GPIO_Pin_t *pin)
     return pin != NULL && BSP_GPIO_IsValidNum((uint32_t)pin->num);
 }
 
-HAL_StatusTypeDef BSP_GPIO_EnableClock(const BSP_GPIO_Pin_t *pin)
+BSP_StatusTypeDef BSP_GPIO_EnableClock(const BSP_GPIO_Pin_t *pin)
 {
-    return BSP_GPIO_IsValidPin(pin) ? HAL_OK : HAL_ERROR;
+    return BSP_GPIO_IsValidPin(pin) ? BSP_OK : BSP_ERROR;
 }
 
-HAL_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config)
+BSP_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config)
 {
     if (config == NULL || !BSP_GPIO_IsValidPin(&config->pin)) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
 
     gpio_config_t io = {
@@ -47,20 +47,20 @@ HAL_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config)
                             ? GPIO_PULLDOWN_ENABLE : GPIO_PULLDOWN_DISABLE,
         .intr_type = config->intr,
     };
-    return gpio_config(&io) == ESP_OK ? HAL_OK : HAL_ERROR;
+    return gpio_config(&io) == ESP_OK ? BSP_OK : BSP_ERROR;
 }
 
-HAL_StatusTypeDef BSP_GPIO_DeInit(const BSP_GPIO_Pin_t *pin)
+BSP_StatusTypeDef BSP_GPIO_DeInit(const BSP_GPIO_Pin_t *pin)
 {
     if (!BSP_GPIO_IsValidPin(pin)) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
     if (isr_service_installed) {
         (void)gpio_isr_handler_remove(pin->num);
     }
     exti_callback[pin->num] = NULL;
     exti_context[pin->num] = NULL;
-    return gpio_reset_pin(pin->num) == ESP_OK ? HAL_OK : HAL_ERROR;
+    return gpio_reset_pin(pin->num) == ESP_OK ? BSP_OK : BSP_ERROR;
 }
 
 void BSP_GPIO_Write(const BSP_GPIO_Pin_t *pin, BSP_GPIO_Level_t level)
@@ -94,17 +94,17 @@ static void IRAM_ATTR BSP_GPIO_IsrTrampoline(void *arg)
     }
 }
 
-HAL_StatusTypeDef BSP_GPIO_ExtiAttach(const BSP_GPIO_Pin_t *pin,
+BSP_StatusTypeDef BSP_GPIO_ExtiAttach(const BSP_GPIO_Pin_t *pin,
                                       BSP_GPIO_ExtiCallback_t callback,
                                       void *context)
 {
     if (!BSP_GPIO_IsValidPin(pin) || callback == NULL) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
     if (!isr_service_installed) {
         esp_err_t err = gpio_install_isr_service(0);
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            return HAL_ERROR;
+            return BSP_ERROR;
         }
         isr_service_installed = 1U;
     }
@@ -112,9 +112,9 @@ HAL_StatusTypeDef BSP_GPIO_ExtiAttach(const BSP_GPIO_Pin_t *pin,
     exti_context[pin->num] = context;
     if (gpio_isr_handler_add(pin->num, BSP_GPIO_IsrTrampoline,
                              (void *)(uintptr_t)pin->num) != ESP_OK) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
-    return gpio_intr_enable(pin->num) == ESP_OK ? HAL_OK : HAL_ERROR;
+    return gpio_intr_enable(pin->num) == ESP_OK ? BSP_OK : BSP_ERROR;
 }
 
 void BSP_GPIO_ExtiClear(uint16_t pin)

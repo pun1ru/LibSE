@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "stm32h7xx_hal.h"
+#include "../../bsp_status.h"
 
 typedef struct {
     GPIO_TypeDef *port;
@@ -25,21 +26,21 @@ typedef enum {
 
 /*
  * Enable the AHB clock for a GPIO port.
- * Returns HAL_ERROR when port is NULL or not supported by STM32H7.
+ * Returns BSP_ERROR when port is NULL or not supported by STM32H7.
  */
-HAL_StatusTypeDef BSP_GPIO_EnableClock(GPIO_TypeDef *port);
+BSP_StatusTypeDef BSP_GPIO_EnableClock(GPIO_TypeDef *port);
 
 /*
  * Configure one or more pins on the same port.
  * mode/pull/speed use the STM32H7 HAL GPIO constants. alternate is used only
  * for alternate-function modes. The port clock is enabled automatically.
  */
-HAL_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config);
+BSP_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config);
 
 /*
  * Reset the selected pins to their default state.
  */
-HAL_StatusTypeDef BSP_GPIO_DeInit(const BSP_GPIO_Pin_t *pin);
+BSP_StatusTypeDef BSP_GPIO_DeInit(const BSP_GPIO_Pin_t *pin);
 
 void BSP_GPIO_Write(const BSP_GPIO_Pin_t *pin, BSP_GPIO_Level_t level);
 BSP_GPIO_Level_t BSP_GPIO_Read(const BSP_GPIO_Pin_t *pin);

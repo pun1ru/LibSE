@@ -1,5 +1,5 @@
-#ifndef _BSP_DWT_H
-#define _BSP_DWT_H
+#ifndef _BSP_TIMER_H
+#define _BSP_TIMER_H
 
 #include <stdint.h>
 
@@ -18,24 +18,24 @@ typedef struct
     uint32_t s;
     uint16_t ms;
     uint16_t us;
-} DWT_Time_t;//保存系统运行时间
+} BSP_Timer_Time_t;//保存系统运行时间
 
 /* CPU_Freq_mHz 单位 MHz。传 0 表示使用当前 CPU 实际频率 */
-void DWT_Init(uint32_t CPU_Freq_mHz);
-float DWT_GetDeltaT(uint32_t *cnt_last);
-double DWT_GetDeltaT64(uint32_t *cnt_last);
-float DWT_GetTimeline_s(void);
-float DWT_GetTimeline_ms(void);
-uint64_t DWT_GetTimeline_us(void);
-void DWT_Delay(float Delay);
-void DWT_SysTimeUpdate(void);
-uint32_t DWT_GetCycle(void);
-float DWT_CycleToUs(uint32_t cycles);
+void BSP_Timer_Init(uint32_t CPU_Freq_mHz);
+float BSP_Timer_GetDeltaT(uint32_t *cnt_last);
+double BSP_Timer_GetDeltaT64(uint32_t *cnt_last);
+float BSP_Timer_GetTimeline_s(void);
+float BSP_Timer_GetTimeline_ms(void);
+uint64_t BSP_Timer_GetTimeline_us(void);
+void BSP_Timer_Delay(float Delay);
+void BSP_Timer_SysTimeUpdate(void);
+uint32_t BSP_Timer_GetCycle(void);
+float BSP_Timer_CycleToUs(uint32_t cycles);
 
-extern DWT_Time_t SysTime;
+extern BSP_Timer_Time_t BSP_Timer_SysTime;
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* BSP_DWT_H_ */
+#endif /* BSP_TIMER_H_ */

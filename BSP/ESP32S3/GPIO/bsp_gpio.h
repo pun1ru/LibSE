@@ -31,17 +31,17 @@ typedef enum {
 typedef void (*BSP_GPIO_ExtiCallback_t)(void *context);
 
 /* ESP32-S3 的 GPIO 时钟常开，这里只检查引脚是否合法，保持与 H7 接口一致 */
-HAL_StatusTypeDef BSP_GPIO_EnableClock(const BSP_GPIO_Pin_t *pin);
+BSP_StatusTypeDef BSP_GPIO_EnableClock(const BSP_GPIO_Pin_t *pin);
 
-HAL_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config);
-HAL_StatusTypeDef BSP_GPIO_DeInit(const BSP_GPIO_Pin_t *pin);
+BSP_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config);
+BSP_StatusTypeDef BSP_GPIO_DeInit(const BSP_GPIO_Pin_t *pin);
 
 void BSP_GPIO_Write(const BSP_GPIO_Pin_t *pin, BSP_GPIO_Level_t level);
 BSP_GPIO_Level_t BSP_GPIO_Read(const BSP_GPIO_Pin_t *pin);
 void BSP_GPIO_Toggle(const BSP_GPIO_Pin_t *pin);
 
 /* 给已按 intr 配置好的引脚挂回调；第一次调用时安装 GPIO ISR 服务 */
-HAL_StatusTypeDef BSP_GPIO_ExtiAttach(const BSP_GPIO_Pin_t *pin,
+BSP_StatusTypeDef BSP_GPIO_ExtiAttach(const BSP_GPIO_Pin_t *pin,
                                       BSP_GPIO_ExtiCallback_t callback,
                                       void *context);
 void BSP_GPIO_ExtiClear(uint16_t pin);   /* 关闭该引脚中断 */

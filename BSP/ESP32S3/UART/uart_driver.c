@@ -273,7 +273,7 @@ static void UART_RxTask(void *arg)
     vTaskDelete(NULL);
 }
 
-HAL_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart)
+BSP_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart)
 {
     uart_port_t port;
     char name[16];
@@ -281,13 +281,13 @@ HAL_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart)
     if (uart == NULL || uart->registered == 0U || uart->huart == NULL ||
         uart->rx_capacity == 0U || uart->rx_buffer[0] == NULL ||
         uart->huart->port >= UART_NUM_MAX) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
 
     port = uart->huart->port;
     uart->rx_auto_restart = 1U;
     if (uart->rx_started != 0U) {
-        return HAL_OK;
+        return BSP_OK;
     }
 
     if (uart_driver_ready[port] == 0U) {
@@ -307,7 +307,7 @@ HAL_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart)
                                 UART_DRIVER_EVT_QUEUE, &uart->event_queue,
                                 0) != ESP_OK) {
             ESP_LOGE(TAG, "uart%d install failed", (int)port);
-            return HAL_ERROR;
+            return BSP_ERROR;
         }
         (void)uart_set_rx_timeout(port, UART_RX_IDLE_SYMBOLS);
         uart_driver_ready[port] = 1U;
@@ -318,10 +318,10 @@ HAL_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart)
     if (xTaskCreate(UART_RxTask, name, UART_RX_TASK_STACK, uart,
                     UART_RX_TASK_PRIORITY, &uart->rx_task) != pdPASS) {
         uart->rx_task = NULL;
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
     uart->rx_started = 1U;
-    return HAL_OK;
+    return BSP_OK;
 }
 
 void UART_StartReceive(UartInstance_t *uart)
@@ -329,38 +329,38 @@ void UART_StartReceive(UartInstance_t *uart)
     (void)UART_StartReceiveEx(uart);
 }
 
-HAL_StatusTypeDef UART_StopReceive(UartInstance_t *uart)
+BSP_StatusTypeDef UART_StopReceive(UartInstance_t *uart)
 {
     uint32_t waited = 0U;
 
     if (uart == NULL || uart->registered == 0U || uart->huart == NULL) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
     uart->rx_auto_restart = 0U;
     if (uart->rx_started == 0U) {
-        return HAL_OK;
+        return BSP_OK;
     }
 
     uart->rx_stop = 1U;
     /* 在接收回调里调用自己：只能置标志，任务会在回调返回后自己退出 */
     if (uart->rx_task == xTaskGetCurrentTaskHandle()) {
         uart->rx_started = 0U;
-        return HAL_OK;
+        return BSP_OK;
     }
     while (uart->rx_task != NULL && waited < UART_RX_STOP_WAIT_MS) {
         vTaskDelay(pdMS_TO_TICKS(UART_RX_POLL_MS));
         waited += UART_RX_POLL_MS;
     }
     if (uart->rx_task != NULL) {
-        return HAL_TIMEOUT;
+        return BSP_TIMEOUT;
     }
     uart->rx_started = 0U;
-    return HAL_OK;
+    return BSP_OK;
 }
 
 /* ---------------------------------------------------------------- 发送 */
 
-HAL_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
+BSP_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
                                      const uint8_t *data,
                                      uint16_t size)
 {
@@ -370,26 +370,26 @@ HAL_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
     if (uart == NULL || uart->registered == 0U || uart->huart == NULL ||
         uart->tx_buffer == NULL || data == NULL || size == 0U ||
         size > UART_TX_BUFFER_SIZE) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
     port = uart->huart->port;
     if (port >= UART_NUM_MAX || uart_driver_ready[port] == 0U) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
 
-    /* 发送环形缓冲放不下就返回 HAL_BUSY，不阻塞调用方 */
+    /* 发送环形缓冲放不下就返回 BSP_BUSY，不阻塞调用方 */
     if (uart_get_tx_buffer_free_size(port, &free_size) != ESP_OK ||
         free_size < size) {
-        return HAL_BUSY;
+        return BSP_BUSY;
     }
 
     memcpy(uart->tx_buffer, data, size);
     if (uart_write_bytes(port, uart->tx_buffer, size) < 0) {
         UartMonitor_RecordTxError(&uart->monitor);
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
     uart->monitor.tx_start_tick = BSP_GetTickMs();
-    return HAL_OK;
+    return BSP_OK;
 }
 
 void UART_TransmitDMA(UartInstance_t *uart, const uint8_t *data,
@@ -436,7 +436,7 @@ void UART_MonitorPoll(void)
             uart->rx_started = 0U;
             uart->monitor.last_restart_tick = now;
             uart->monitor.rx_restart_attempts++;
-            if (UART_StartReceiveEx(uart) != HAL_OK) {
+            if (UART_StartReceiveEx(uart) != BSP_OK) {
                 uart->monitor.rx_restart_failures++;
             }
         }

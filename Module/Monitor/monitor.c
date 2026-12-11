@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "bsp_dwt.h"
+#include "bsp_timer.h"
 
 #define MONITOR_NOTIFY_CLEAR_ALL    0xFFFFFFFFU
 
@@ -86,7 +86,7 @@ void Monitor_CycleBegin(MonitorHeartbeat_t heartbeat)
     MonitorTaskStatus_t *status = Monitor_StatusOf(heartbeat);
 
     if (status != NULL) {
-        status->cycle_start = DWT_GetCycle();
+        status->cycle_start = BSP_Timer_GetCycle();
     }
 }
 
@@ -99,7 +99,7 @@ void Monitor_CycleEnd(MonitorHeartbeat_t heartbeat)
         return;
     }
 
-    dt_us = DWT_CycleToUs(DWT_GetCycle() - status->cycle_start);
+    dt_us = BSP_Timer_CycleToUs(BSP_Timer_GetCycle() - status->cycle_start);
     status->time_last_us = dt_us;
     if (status->time_count == 0U || dt_us < status->time_min_us) {
         status->time_min_us = dt_us;

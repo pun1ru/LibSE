@@ -138,7 +138,7 @@ static bool DMIMU_SendCan(DMIMU_t *imu, uint16_t id, const uint8_t data[DMIMU_CA
 
 static bool DMIMU_SendRs485(DMIMU_t *imu)
 {
-    return UART_TransmitDMAEx(imu->config.uart, imu->tx_buf, DMIMU_RS485_FRAME_LEN) == HAL_OK;
+    return UART_TransmitDMAEx(imu->config.uart, imu->tx_buf, DMIMU_RS485_FRAME_LEN) == BSP_OK;
 }
 
 static void DMIMU_BuildRs485Frame(DMIMU_t *imu, uint8_t data_type, uint8_t id,

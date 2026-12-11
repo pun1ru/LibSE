@@ -1,5 +1,5 @@
 #include "math.h"
-#include "bsp_dwt.h"
+#include "bsp_timer.h"
 #include "adrc.h"
 #include "algorism.h"
 
@@ -61,7 +61,7 @@ void LTD_Reset(LTD* ltd, float x1)
 void LTDUpdate(LTD* ltd, float target)//LTD和普通TD有什么区别?高了一阶似乎，更平滑了？大概
 {
 	float x1_delta = ltd->x1 - target;//一阶？
-	ltd->h = DWT_GetDeltaT(&ltd->cnt);//步长？
+	ltd->h = BSP_Timer_GetDeltaT(&ltd->cnt);//步长？
 	if(ltd->min != ltd->max)
 		x1_delta = AngleLimit(x1_delta, ltd->min, ltd->max);//限幅一下
 	
@@ -88,7 +88,7 @@ void LTDUpdate(LTD* ltd, float target)//LTD和普通TD有什么区别?高了一�
 void LTDUpdateNoLimit(LTD* ltd, float target)
 {
 	float x1_delta = ltd->x1 - target;
-	ltd->h = DWT_GetDeltaT(&ltd->cnt);
+	ltd->h = BSP_Timer_GetDeltaT(&ltd->cnt);
 
 	/* 状态更新（二阶系统积分） */
 	ltd->x1 += ltd->h * ltd->x2;
@@ -112,7 +112,7 @@ void LTDUpdateNoLimit(LTD* ltd, float target)
 //        return;
 //    }
 
-//    ltd->h = DWT_GetDeltaT(&ltd->cnt);
+//    ltd->h = BSP_Timer_GetDeltaT(&ltd->cnt);
 //    float x1_delta = ltd->x1 - target;
 
 //    if(ltd->min != ltd->max) {

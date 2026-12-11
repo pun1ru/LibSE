@@ -23,7 +23,7 @@ extern "C" {
  *     UART_DATA 事件（接收超时或 FIFO 满）对应一包结束，由内部接收任务读出后调用 on_receive。
  *   - 因此 on_receive / on_error 在接收任务里执行，不是中断。可以调用 FreeRTOS 普通接口，
  *     但仍应保持简短，data 只在回调期间有效。
- *   - 发送把数据拷进驱动的发送环形缓冲后立即返回（HAL_OK），不是 DMA，没有 tx_busy 长时间占用。
+ *   - 发送把数据拷进驱动的发送环形缓冲后立即返回（BSP_OK），不是 DMA，没有 tx_busy 长时间占用。
  */
 #define UART_DMA_BUFFER_SIZE       256U
 #define UART_TX_BUFFER_SIZE        UART_DMA_BUFFER_SIZE
@@ -77,7 +77,7 @@ typedef void (*UartErrorCallback_t)(void *context);
 
 struct UartInstance;
 /* 发送回调：由发送任务按周期调用，在任务里整理数据，再用 uart 调 UART_TransmitDMAEx 发出去
- * 返回 HAL_BUSY 说明上一帧还在发，回调自己决定丢帧还是下个周期重发 */
+ * 返回 BSP_BUSY 说明上一帧还在发，回调自己决定丢帧还是下个周期重发 */
 typedef void (*UartTxCallback_t)(void *context, struct UartInstance *uart);
 
 typedef struct UartInstance {
@@ -122,13 +122,13 @@ BaseType_t UART_BindTx(UartInstance_t *uart, UartTxCallback_t on_transmit, void 
 void UART_DispatchTx(UartInstance_t *uart);
 
 /* 安装驱动并启动接收任务。旧的 void 入口保留。 */
-HAL_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart);
+BSP_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart);
 void UART_StartReceive(UartInstance_t *uart);
-HAL_StatusTypeDef UART_StopReceive(UartInstance_t *uart);
+BSP_StatusTypeDef UART_StopReceive(UartInstance_t *uart);
 
 /* 发送。名字沿用 H7 的 DMA 接口；这里写入驱动发送缓冲后立即返回。
- * Ex 版本返回状态码，缓冲放不下返回 HAL_BUSY。 */
-HAL_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
+ * Ex 版本返回状态码，缓冲放不下返回 BSP_BUSY。 */
+BSP_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
                                      const uint8_t *data,
                                      uint16_t size);
 void UART_TransmitDMA(UartInstance_t *uart, const uint8_t *data,

@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "bsp_dwt.h"
+#include "bsp_timer.h"
 
 #define HOST_CRC8_POLY              0x07U
 #define HOST_CRC8_INIT              0x00U
@@ -174,7 +174,7 @@ static int8_t Host_ClampTemperature(float temperature)
 
 static uint32_t Host_NowMs(void)
 {
-    return (uint32_t)(DWT_GetTimeline_us() / HOST_MILLISECONDS_PER_SECOND);
+    return (uint32_t)(BSP_Timer_GetTimeline_us() / HOST_MILLISECONDS_PER_SECOND);
 }
 
 static uint32_t Host_ElapsedMs(uint32_t now_ms, uint32_t since_ms)
@@ -243,7 +243,7 @@ static void Host_PackJointState(Host_t *host, uint8_t *payload)
         age = age32 > HOST_CMD_AGE_NONE ? HOST_CMD_AGE_NONE : (uint16_t)age32;
     }
 
-    Host_PutU32(payload + HOST_HEAD_OFFSET_TIME, (uint32_t)DWT_GetTimeline_us());
+    Host_PutU32(payload + HOST_HEAD_OFFSET_TIME, (uint32_t)BSP_Timer_GetTimeline_us());
     payload[HOST_HEAD_OFFSET_ARM_STATE] = (uint8_t)station->state;
     payload[HOST_HEAD_OFFSET_COUNT] = STATION_JOINT_COUNT;
     payload[HOST_HEAD_OFFSET_REC_SIZE] = HOST_JOINT_RECORD_SIZE;
@@ -810,7 +810,7 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart)
         HostResponse_t *response = &host->responses[host->tx_tail];
 
         length = Host_PackPayloadFrame(host, response->type, response->payload, response->length);
-        if (length != 0U && UART_TransmitDMAEx(uart, host->frame, length) == HAL_OK)
+        if (length != 0U && UART_TransmitDMAEx(uart, host->frame, length) == BSP_OK)
         {
             host->tx_tail = (uint16_t)((host->tx_tail + 1U) % HOST_TX_QUEUE_SIZE);
             host->sequence++;
@@ -823,7 +823,7 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart)
         Host_PackArmPosture(host, host->posture_payload);
         length = Host_PackPayloadFrame(host, HOST_MSG_ARM_POSTURE, host->posture_payload,
                                        HOST_ARM_POSTURE_SIZE);
-        if (length != 0U && UART_TransmitDMAEx(uart, host->frame, length) == HAL_OK)
+        if (length != 0U && UART_TransmitDMAEx(uart, host->frame, length) == BSP_OK)
         {
             host->posture_pending = 0U;
             host->sequence++;
@@ -844,7 +844,7 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart)
     Host_PackJointState(host, host->joint_payload);
     length = Host_PackPayloadFrame(host, HOST_MSG_JOINT_STATE, host->joint_payload,
                                    (uint16_t)HOST_JOINT_STATE_SIZE_OF(STATION_JOINT_COUNT));
-    if (UART_TransmitDMAEx(uart, host->frame, length) != HAL_OK)
+    if (UART_TransmitDMAEx(uart, host->frame, length) != BSP_OK)
     {
         host->drop_count++;
     }

@@ -1,17 +1,17 @@
 #include "bmi088_middleware.h"
 #include "spi.h"
 #include "gpio.h"
-#include "bsp_dwt.h"
+#include "bsp_timer.h"
 extern SPI_HandleTypeDef hspi1;
 
 void BMI088_delay_ms(uint16_t ms)
 {
-   DWT_Delay(ms / 1e3f);
+   BSP_Timer_Delay(ms / 1e3f);
 }
 
 void BMI088_delay_us(uint16_t us)
 {
-		DWT_Delay(us / 1e6f);
+		BSP_Timer_Delay(us / 1e6f);
     
 }
 

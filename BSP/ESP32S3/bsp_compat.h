@@ -11,16 +11,11 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "../bsp_status.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-typedef enum {
-    HAL_OK = 0,
-    HAL_ERROR = 1,
-    HAL_BUSY = 2,
-    HAL_TIMEOUT = 3
-} HAL_StatusTypeDef;
 
 /* 毫秒节拍，对应 HAL_GetTick() */
 uint32_t BSP_GetTickMs(void);

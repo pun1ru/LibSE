@@ -5,7 +5,7 @@ static uint8_t BSP_GPIO_IsValidPin(const BSP_GPIO_Pin_t *pin)
     return pin != NULL && pin->port != NULL && pin->pin != 0U;
 }
 
-HAL_StatusTypeDef BSP_GPIO_EnableClock(GPIO_TypeDef *port)
+BSP_StatusTypeDef BSP_GPIO_EnableClock(GPIO_TypeDef *port)
 {
     if (port == GPIOA) {
         __HAL_RCC_GPIOA_CLK_ENABLE();
@@ -32,20 +32,20 @@ HAL_StatusTypeDef BSP_GPIO_EnableClock(GPIO_TypeDef *port)
     } else if (port == GPIOK) {
         __HAL_RCC_GPIOK_CLK_ENABLE();
     } else {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
-    return HAL_OK;
+    return BSP_OK;
 }
 
-HAL_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config)
+BSP_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config)
 {
     GPIO_InitTypeDef hal_config;
 
     if (config == NULL || !BSP_GPIO_IsValidPin(&config->pin)) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
-    if (BSP_GPIO_EnableClock(config->pin.port) != HAL_OK) {
-        return HAL_ERROR;
+    if (BSP_GPIO_EnableClock(config->pin.port) != BSP_OK) {
+        return BSP_ERROR;
     }
 
     hal_config.Pin = config->pin.pin;
@@ -54,16 +54,16 @@ HAL_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config)
     hal_config.Speed = config->speed;
     hal_config.Alternate = config->alternate;
     HAL_GPIO_Init(config->pin.port, &hal_config);
-    return HAL_OK;
+    return BSP_OK;
 }
 
-HAL_StatusTypeDef BSP_GPIO_DeInit(const BSP_GPIO_Pin_t *pin)
+BSP_StatusTypeDef BSP_GPIO_DeInit(const BSP_GPIO_Pin_t *pin)
 {
     if (!BSP_GPIO_IsValidPin(pin)) {
-        return HAL_ERROR;
+        return BSP_ERROR;
     }
     HAL_GPIO_DeInit(pin->port, pin->pin);
-    return HAL_OK;
+    return BSP_OK;
 }
 
 void BSP_GPIO_Write(const BSP_GPIO_Pin_t *pin, BSP_GPIO_Level_t level)

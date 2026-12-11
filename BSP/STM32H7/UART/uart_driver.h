@@ -2,6 +2,7 @@
 #define UART_DRIVER_H
 
 #include "usart.h"
+#include "../../bsp_status.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -56,7 +57,7 @@ typedef void (*UartErrorCallback_t)(void *context);
 
 struct UartInstance;
 /* 发送回调：由发送任务按周期调用（不是中断），在任务里整理数据，再用 uart 调 UART_TransmitDMAEx 发出去
- * 返回 HAL_BUSY 说明上一帧还在发，回调自己决定丢帧还是下个周期重发 */
+ * 返回 BSP_BUSY 说明上一帧还在发，回调自己决定丢帧还是下个周期重发 */
 typedef void (*UartTxCallback_t)(void *context, struct UartInstance *uart);
 
 typedef struct UartInstance {
@@ -96,13 +97,13 @@ BaseType_t UART_BindTx(UartInstance_t *uart, UartTxCallback_t on_transmit, void 
 void UART_DispatchTx(UartInstance_t *uart);
 
 /* ReceiveToIdle DMA control.  The legacy void entry point remains available. */
-HAL_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart);
+BSP_StatusTypeDef UART_StartReceiveEx(UartInstance_t *uart);
 void UART_StartReceive(UartInstance_t *uart);
-HAL_StatusTypeDef UART_StopReceive(UartInstance_t *uart);
+BSP_StatusTypeDef UART_StopReceive(UartInstance_t *uart);
 
 /* DMA transmit.  Ports without a TX DMA stream fall back to interrupt transmit.
  * The Ex variant returns the HAL status. */
-HAL_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
+BSP_StatusTypeDef UART_TransmitDMAEx(UartInstance_t *uart,
                                      const uint8_t *data,
                                      uint16_t size);
 void UART_TransmitDMA(UartInstance_t *uart, const uint8_t *data,

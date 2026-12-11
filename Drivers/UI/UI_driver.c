@@ -485,10 +485,10 @@ void CharacterToUIframe(ext_interaction_character_t *data_figure,uint16_t Subcon
  * @param  uart: 裁判系统所在的串口实例
  * @param  data_UIframe: UI帧的数组
  * @param  SubcontentID: 子命令ID
- * @retval UART_TransmitDMAEx 的返回值，子命令ID无效返回 HAL_ERROR
+ * @retval UART_TransmitDMAEx 的返回值，子命令ID无效返回 BSP_ERROR
  */
 
-HAL_StatusTypeDef UIframeTransmit(UartInstance_t *uart,uint8_t *data_UIframe,uint16_t SubcontentID)
+BSP_StatusTypeDef UIframeTransmit(UartInstance_t *uart,uint8_t *data_UIframe,uint16_t SubcontentID)
 {
     RefereeFrame_t RefereeFrame = {0};
 	RefereeFrame.FrameHeader.SOF=0XA5;
@@ -521,7 +521,7 @@ HAL_StatusTypeDef UIframeTransmit(UartInstance_t *uart,uint8_t *data_UIframe,uin
 		    memcpy(RefereeFrame.data,data_UIframe,51);
 		break;
 		default:
-			return HAL_ERROR;
+			return BSP_ERROR;
 	}
 	
 	RefereeFrame.FrameHeader.seq++;
