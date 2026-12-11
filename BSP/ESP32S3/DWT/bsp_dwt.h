@@ -1,0 +1,41 @@
+#ifndef _BSP_DWT_H
+#define _BSP_DWT_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * ESP32-S3 是 Xtensa 内核，没有 Cortex-M 的 DWT。
+ * 这里用 Xtensa 的 CCOUNT 周期计数器（32 位，随 CPU 频率计数）提供同一套接口。
+ * CCOUNT 每个核心各有一个，两个核心之间有固定偏移，所以同一个 cnt_last
+ * 要在同一个核心上使用，任务不要在两次读取之间切核。
+ */
+typedef struct
+{
+    uint32_t s;
+    uint16_t ms;
+    uint16_t us;
+} DWT_Time_t;//保存系统运行时间
+
+/* CPU_Freq_mHz 单位 MHz。传 0 表示使用当前 CPU 实际频率 */
+void DWT_Init(uint32_t CPU_Freq_mHz);
+float DWT_GetDeltaT(uint32_t *cnt_last);
+double DWT_GetDeltaT64(uint32_t *cnt_last);
+float DWT_GetTimeline_s(void);
+float DWT_GetTimeline_ms(void);
+uint64_t DWT_GetTimeline_us(void);
+void DWT_Delay(float Delay);
+void DWT_SysTimeUpdate(void);
+uint32_t DWT_GetCycle(void);
+float DWT_CycleToUs(uint32_t cycles);
+
+extern DWT_Time_t SysTime;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BSP_DWT_H_ */

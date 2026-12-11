@@ -1,0 +1,180 @@
+#ifndef _CAN_DRIVER_H_
+#define _CAN_DRIVER_H_
+
+#include <stdint.h>
+
+#include "esp_twai.h"
+#include "esp_twai_onchip.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+
+#include "bsp_compat.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * ESP32-S3 版 CAN BSP，基于片上 TWAI 控制器（只支持经典 CAN，一个控制器）。
+ * 对外接口、结构体和绑定方式与 STM32H7 版保持一致：
+ * 上层仍然用 CanInstance_t 登记，CAN_BindRx 绑定接收，CANTransmit_* 入队发送。
+ * 区别：FDCAN_HandleTypeDef 在这里是 TWAI 节点句柄的别名，
+ * 引脚和波特率由 CanInstance_t 里的 cfg 提供。
+ */
+typedef struct CanHandle {
+    twai_node_handle_t node;
+    gpio_num_t tx_pin;
+    gpio_num_t rx_pin;
+    uint32_t bitrate;       /* 默认 1000000 */
+    uint8_t started;
+} FDCAN_HandleTypeDef;
+
+#define CAN_TX_QUEUE_LENGTH 16U
+#define CAN_STANDARD_ID_MAX 0x7FFU
+#define CAN_EXTENDED_ID_MAX 0x1FFFFFFFU
+#define CAN_FRAME_DATA_MAX 8U
+#define CAN_RECOVER_REASON_BUS_OFF     1U
+#define CAN_RECOVER_REASON_TX_STUCK    2U
+#define CAN_RECOVER_REASON_NOT_RUNNING 3U
+#define CAN_DEFAULT_BITRATE 1000000U
+
+typedef struct {
+    uint32_t tx_ok;
+    uint32_t tx_fail;
+    uint16_t last_fail_id;
+    uint32_t err_callback;
+    uint32_t err_status_callback;
+    uint32_t error_warning_callback;
+    uint32_t error_passive_callback;
+    uint32_t error_log_overflow_callback;
+    uint32_t rx_fifo0_lost;
+    uint32_t rx_fifo1_lost;
+    uint32_t err_reinit;
+    uint32_t tx_fifo_capacity;
+    uint32_t tx_fifo_free;
+    uint32_t tx_fifo_used;
+    uint32_t tx_fifo_min_free;
+    uint32_t tx_fifo_full_count;
+    uint32_t rx_fifo0_capacity;
+    uint32_t rx_fifo0_fill;
+    uint32_t rx_fifo0_free;
+    uint32_t rx_fifo0_peak_fill;
+    uint32_t rx_fifo1_capacity;
+    uint32_t rx_fifo1_fill;
+    uint32_t rx_fifo1_free;
+    uint32_t rx_fifo1_peak_fill;
+    uint32_t last_error_code;
+    uint32_t data_last_error_code;
+    uint32_t activity;
+    uint32_t error_passive;
+    uint32_t warning;
+    uint32_t bus_off;
+    uint32_t tx_error_cnt;
+    uint32_t rx_error_cnt;
+    uint32_t rx_error_passive;
+    uint32_t hal_error_code;
+    uint32_t recover_success;
+    uint32_t recover_fail;
+    uint32_t last_recover_reason;
+    uint32_t last_recover_error_code;
+    uint32_t last_recover_hal_error_code;
+    uint32_t last_recover_tx_error_cnt;
+    TickType_t last_recover_tick;
+} CANTxMonitor;
+
+#define CAN_RX_BINDING_MAX 8U
+#define CAN_RX_EXT_BINDING_MAX 16U
+
+/* 接收绑定：收到 id 匹配的帧时调用 handler，context 由绑定方给，用来区分对象
+ * handler 在 TWAI 接收中断里执行：只解析并写自己的缓存，保持简短，禁止调用非 FromISR 的 FreeRTOS 接口 */
+typedef void (*CanRxHandler_t)(void *context, uint16_t id,
+                               const uint8_t *data, uint8_t length);
+typedef void (*CanRxExtendedHandler_t)(void *context, uint32_t id,
+                                       const uint8_t *data, uint8_t length);
+
+typedef struct {
+    uint16_t id;
+    CanRxHandler_t handler;
+    void *context;
+} CanRxBinding_t;
+
+typedef struct {
+    uint32_t id;
+    uint32_t id_mask;
+    CanRxExtendedHandler_t handler;
+    void *context;
+} CanRxExtendedBinding_t;
+
+typedef struct {
+    FDCAN_HandleTypeDef *can;
+    CANTxMonitor monitor;
+    QueueHandle_t tx_queue;
+    SemaphoreHandle_t tx_mutex;
+    uint32_t rx_fifo;       /* 为与 H7 结构一致保留，ESP32-S3 不使用 */
+    CanRxBinding_t rx_binding[CAN_RX_BINDING_MAX];
+    uint8_t rx_binding_count;
+    CanRxExtendedBinding_t rx_ext_binding[CAN_RX_EXT_BINDING_MAX];
+    uint8_t rx_ext_binding_count;
+} CanInstance_t;
+
+typedef struct {
+    FDCAN_HandleTypeDef *can;
+    uint32_t id;
+    uint8_t extended;
+    uint8_t data[CAN_FRAME_DATA_MAX];
+    uint8_t length;
+} CanTxFrame_t;
+
+/* 登记接收绑定，表满返回 pdFAIL；应在 CAN 启动之前调用，中断只读不写，不需要加锁 */
+BaseType_t CAN_BindRx(CanInstance_t *instance, uint16_t id,
+                      CanRxHandler_t handler, void *context);
+BaseType_t CAN_BindRxExtended(CanInstance_t *instance, uint32_t id,
+                              uint32_t id_mask,
+                              CanRxExtendedHandler_t handler, void *context);
+/* 把一帧分发给 id 匹配的绑定，由 CAN 接收中断调用 */
+void CAN_DispatchRx(const CanInstance_t *instance, uint16_t id,
+                    const uint8_t *data, uint8_t length);
+void CAN_DispatchRxExtended(const CanInstance_t *instance, uint32_t id,
+                            const uint8_t *data, uint8_t length);
+
+void CAN_RegisterInstances(CanInstance_t *instances, uint8_t count);
+CanInstance_t *CAN_GetInstances(uint8_t *count);
+uint8_t CAN_GetInstanceCount(void);
+
+void can_bsp_init(void);
+void can_filter_init(void);
+void CAN_MonitorPoll(void);
+uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint16_t id,
+                         const uint8_t *data, uint32_t len);
+uint8_t fdcanx_send_data_ext(FDCAN_HandleTypeDef *hfdcan, uint32_t id,
+                             const uint8_t *data, uint32_t len);
+
+BaseType_t CANTransmit_QueueInit(void);
+BaseType_t CANTransmit_Enqueue(FDCAN_HandleTypeDef *hcan, uint16_t std_id,
+                               const uint8_t data[CAN_FRAME_DATA_MAX]);
+BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
+                                     uint16_t std_id, const uint8_t *data,
+                                     uint8_t len);
+BaseType_t CANTransmit_EnqueueExtendedLength(FDCAN_HandleTypeDef *hcan,
+                                             uint32_t ext_id,
+                                             const uint8_t *data,
+                                             uint8_t len);
+BaseType_t CANTransmit_EnqueueExtended(
+    FDCAN_HandleTypeDef *hcan, uint32_t ext_id,
+    const uint8_t data[CAN_FRAME_DATA_MAX]);
+void CANTransmit_U8(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
+                    uint8_t aData[]);
+void CANTransmit_I16(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
+                     int16_t output1, int16_t output2, int16_t output3,
+                     int16_t output4);
+
+/* Compatibility entry points used by older task code. */
+void CANInitialize(FDCAN_HandleTypeDef *hcan);
+void CANReceiveEnable(FDCAN_HandleTypeDef *hcan);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
