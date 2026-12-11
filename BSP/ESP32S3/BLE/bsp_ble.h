@@ -19,8 +19,13 @@ extern "C" {
  *
  * 回调在 NimBLE 主机任务里执行，不是中断；data 只在回调期间有效。
  */
+#include "sdkconfig.h"
+
 #define BSP_BLE_DEVICE_NAME_MAX  29U   /* 广播包里名字最长 29 字节 */
-#define BSP_BLE_MAX_PAYLOAD      244U  /* 单次发送上限，取决于协商的 MTU，超出会被拆包 */
+/* 单次写入和单次通知的最大字节数：协商的 ATT MTU 最大为 sdkconfig 里的首选 MTU，扣掉 3 字节包头 */
+#define BSP_BLE_MAX_PAYLOAD      ((uint16_t)(CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU - 3))
+/* 发送缓冲：Transmit 把整块数据放进来，再按当前 MTU 拆成多个通知，所以一帧可以大于 MTU */
+#define BSP_BLE_TX_RING_SIZE     512U
 
 typedef void (*BSP_BLE_RxCallback_t)(void *context, const uint8_t *data, uint16_t size);
 /* connected 非 0 表示已连接；断开后 BSP 会自动重新广播 */
@@ -37,8 +42,17 @@ typedef struct {
 BSP_StatusTypeDef BSP_BLE_Init(const BSP_BLE_Config_t *config);
 void BSP_BLE_Deinit(void);
 
-/* 向已连接且打开了通知的主机发送。未连接返回 BSP_BUSY，参数无效或过长返回 BSP_ERROR */
+/*
+ * 发送一块数据（字节流，按顺序送达，会被拆成多个通知）。
+ * 要么整块放进发送缓冲，要么一个字节也不放，所以不会把半帧留在流里。
+ * 返回值：BSP_OK 已放进缓冲；BSP_BUSY 未连接、对方没打开通知或缓冲放不下，可以稍后重试；
+ *         BSP_ERROR 参数无效，或 size 大于 BSP_BLE_TX_RING_SIZE。
+ * Transmit 和 Poll 必须在同一个任务里调用（它们不加锁），不要在回调里调用。
+ */
 BSP_StatusTypeDef BSP_BLE_Transmit(const uint8_t *data, uint16_t size);
+
+/* 把发送缓冲里还没送出的数据按 MTU 发出去。Transmit 内部会调一次，周期任务也应调用它排空缓冲 */
+void BSP_BLE_Poll(void);
 
 uint8_t BSP_BLE_IsConnected(void);
 

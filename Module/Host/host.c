@@ -392,10 +392,8 @@ static void Host_ParseRxBuffer(Host_t *host)
     }
 }
 
-static void Host_OnUartReceive(void *context, const uint8_t *data, uint16_t size)
+void Host_OnReceive(Host_t *host, const uint8_t *data, uint16_t size)
 {
-    Host_t *host = (Host_t *)context;
-
     if (size >= HOST_RX_BUFFER_SIZE)
     {
         memcpy(host->rx_buffer, data + size - HOST_RX_BUFFER_SIZE, HOST_RX_BUFFER_SIZE);
@@ -412,10 +410,19 @@ static void Host_OnUartReceive(void *context, const uint8_t *data, uint16_t size
     Host_ParseRxBuffer(host);
 }
 
+void Host_ResetRx(Host_t *host)
+{
+    host->rx_length = 0U;
+}
+
+static void Host_OnUartReceive(void *context, const uint8_t *data, uint16_t size)
+{
+    Host_OnReceive((Host_t *)context, data, size);
+}
+
 static void Host_OnUartError(void *context)
 {
-    Host_t *host = (Host_t *)context;
-    host->rx_length = 0U;
+    Host_ResetRx((Host_t *)context);
 }
 
 static bool Host_PopRequest(Host_t *host, HostRequest_t *request)
@@ -800,7 +807,12 @@ void Host_Init(Host_t *host, const HostConfig_t *config, Station_t *station)
     }
 }
 
-void Host_Transmit(Host_t *host, UartInstance_t *uart)
+static BSP_StatusTypeDef Host_UartSend(void *link, const uint8_t *data, uint16_t size)
+{
+    return UART_TransmitDMAEx((UartInstance_t *)link, data, size);
+}
+
+void Host_Step(Host_t *host, HostSendFn_t send, void *link)
 {
     uint16_t length;
 
@@ -811,7 +823,7 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart)
         HostResponse_t *response = &host->responses[host->tx_tail];
 
         length = Host_PackPayloadFrame(host, response->type, response->payload, response->length);
-        if (length != 0U && UART_TransmitDMAEx(uart, host->frame, length) == BSP_OK)
+        if (length != 0U && send(link, host->frame, length) == BSP_OK)
         {
             host->tx_tail = (uint16_t)((host->tx_tail + 1U) % HOST_TX_QUEUE_SIZE);
             host->sequence++;
@@ -824,7 +836,7 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart)
         Host_PackArmPosture(host, host->posture_payload);
         length = Host_PackPayloadFrame(host, HOST_MSG_ARM_POSTURE, host->posture_payload,
                                        HOST_ARM_POSTURE_SIZE);
-        if (length != 0U && UART_TransmitDMAEx(uart, host->frame, length) == BSP_OK)
+        if (length != 0U && send(link, host->frame, length) == BSP_OK)
         {
             host->posture_pending = 0U;
             host->sequence++;
@@ -845,7 +857,7 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart)
     Host_PackJointState(host, host->joint_payload);
     length = Host_PackPayloadFrame(host, HOST_MSG_JOINT_STATE, host->joint_payload,
                                    (uint16_t)HOST_JOINT_STATE_SIZE_OF(STATION_JOINT_COUNT));
-    if (UART_TransmitDMAEx(uart, host->frame, length) != BSP_OK)
+    if (send(link, host->frame, length) != BSP_OK)
     {
         host->drop_count++;
     }
@@ -854,6 +866,11 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart)
         host->posture_pending = 1U;
     }
     host->sequence++;
+}
+
+void Host_Transmit(Host_t *host, UartInstance_t *uart)
+{
+    Host_Step(host, Host_UartSend, uart);
 }
 
 static void Host_OnUartTransmit(void *context, UartInstance_t *uart)

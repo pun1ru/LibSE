@@ -31,6 +31,27 @@ static uint16_t tx_attr_handle;
 static volatile uint8_t tx_subscribed;
 static volatile uint8_t initialized;
 
+/* 鍙戦€佺幆褰㈢紦鍐诧細鍙敱璋冪敤 Transmit/Poll 鐨勯偅涓换鍔¤鍐欙紝涓嶅姞閿併€? * 杩炴帴銆佹柇寮€銆佽闃呭彉鍖栧彂鐢熷湪 NimBLE 涓绘満浠诲姟閲岋紝鍙€氳繃 link_epoch 閫氱煡鍙戦€佷换鍔℃妸缂撳啿娓呯┖銆?*/
+#define BLE_POLL_MAX_NOTIFY  8U
+static uint8_t tx_ring[BSP_BLE_TX_RING_SIZE];
+static uint16_t tx_head;
+static uint16_t tx_tail;
+static uint16_t tx_count;
+static volatile uint32_t link_epoch;
+static uint32_t ring_epoch;
+
+static void BLE_SyncRing(void)
+{
+    uint32_t epoch = link_epoch;
+
+    if (epoch != ring_epoch) {
+        tx_head = 0U;
+        tx_tail = 0U;
+        tx_count = 0U;
+        ring_epoch = epoch;
+    }
+}
+
 static void BLE_StartAdvertising(void);
 
 static int BLE_AccessRx(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
@@ -104,6 +125,7 @@ static int BLE_GapEvent(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             conn_handle = event->connect.conn_handle;
+            link_epoch++;
             BLE_NotifyState(1U);
         } else {
             BLE_StartAdvertising();
@@ -112,6 +134,7 @@ static int BLE_GapEvent(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         conn_handle = BLE_HS_CONN_HANDLE_NONE;
         tx_subscribed = 0U;
+        link_epoch++;
         BLE_NotifyState(0U);
         BLE_StartAdvertising();
         break;
@@ -121,6 +144,7 @@ static int BLE_GapEvent(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.attr_handle == tx_attr_handle) {
             tx_subscribed = event->subscribe.cur_notify ? 1U : 0U;
+            link_epoch++;
         }
         break;
     default:
@@ -213,27 +237,73 @@ void BSP_BLE_Deinit(void)
     nimble_port_deinit();
     conn_handle = BLE_HS_CONN_HANDLE_NONE;
     tx_subscribed = 0U;
+    link_epoch++;
     initialized = 0U;
+}
+
+void BSP_BLE_Poll(void)
+{
+    static uint8_t chunk[BSP_BLE_MAX_PAYLOAD];
+
+    BLE_SyncRing();
+    for (uint8_t n = 0U; n < BLE_POLL_MAX_NOTIFY && tx_count != 0U; ++n) {
+        const uint16_t conn = conn_handle;
+        struct os_mbuf *om;
+        uint16_t mtu;
+        uint16_t limit;
+        uint16_t len;
+
+        if (initialized == 0U || conn == BLE_HS_CONN_HANDLE_NONE || tx_subscribed == 0U) {
+            return;
+        }
+        mtu = ble_att_mtu(conn);
+        if (mtu <= 3U) {
+            return;
+        }
+        limit = (uint16_t)(mtu - 3U);
+        if (limit > BSP_BLE_MAX_PAYLOAD) {
+            limit = BSP_BLE_MAX_PAYLOAD;
+        }
+        len = (tx_count < limit) ? tx_count : limit;
+        for (uint16_t k = 0U; k < len; ++k) {
+            chunk[k] = tx_ring[(uint16_t)((tx_tail + k) % BSP_BLE_TX_RING_SIZE)];
+        }
+        om = ble_hs_mbuf_from_flat(chunk, len);
+        if (om == NULL) {
+            return;
+        }
+        /* notify_custom 接管 om，成功或失败都会释放。失败时数据留在缓冲里，下次再试 */
+        if (ble_gatts_notify_custom(conn, tx_attr_handle, om) != 0) {
+            return;
+        }
+        tx_tail = (uint16_t)((tx_tail + len) % BSP_BLE_TX_RING_SIZE);
+        tx_count = (uint16_t)(tx_count - len);
+    }
 }
 
 BSP_StatusTypeDef BSP_BLE_Transmit(const uint8_t *data, uint16_t size)
 {
-    struct os_mbuf *om;
-
-    if (data == NULL || size == 0U || size > BSP_BLE_MAX_PAYLOAD || initialized == 0U) {
+    if (data == NULL || size == 0U || size > BSP_BLE_TX_RING_SIZE || initialized == 0U) {
         return BSP_ERROR;
     }
+    BLE_SyncRing();
     if (conn_handle == BLE_HS_CONN_HANDLE_NONE || tx_subscribed == 0U) {
         return BSP_BUSY;
     }
-    om = ble_hs_mbuf_from_flat(data, size);
-    if (om == NULL) {
-        return BSP_BUSY;
+    if ((uint16_t)(BSP_BLE_TX_RING_SIZE - tx_count) < size) {
+        BSP_BLE_Poll();
+        if ((uint16_t)(BSP_BLE_TX_RING_SIZE - tx_count) < size) {
+            return BSP_BUSY;
+        }
     }
-    /* ble_gatts_notify_custom 接管 om，成功或失败都会释放 */
-    return (ble_gatts_notify_custom(conn_handle, tx_attr_handle, om) == 0) ? BSP_OK : BSP_BUSY;
+    for (uint16_t k = 0U; k < size; ++k) {
+        tx_ring[tx_head] = data[k];
+        tx_head = (uint16_t)((tx_head + 1U) % BSP_BLE_TX_RING_SIZE);
+    }
+    tx_count = (uint16_t)(tx_count + size);
+    BSP_BLE_Poll();
+    return BSP_OK;
 }
-
 uint8_t BSP_BLE_IsConnected(void)
 {
     return (conn_handle != BLE_HS_CONN_HANDLE_NONE) ? 1U : 0U;

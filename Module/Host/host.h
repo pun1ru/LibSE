@@ -152,6 +152,19 @@ void Host_Init(Host_t *host, const HostConfig_t *config, Station_t *station);
 BaseType_t Host_BindUart(Host_t *host);
 void Host_Transmit(Host_t *host, UartInstance_t *uart);
 
+/* Link-independent entry points, for a link that is not a UART (for example BLE).
+ * Each link needs its own Host_t: receive buffer, sequence number and reply cache are per link.
+ *   Host_OnReceive  feed received bytes; any split is fine, the parser reassembles frames
+ *   Host_ResetRx    drop a half received frame; call when the link goes down or reports an error
+ *   Host_Step       one HOST_TASK_PERIOD_MS period: process requests, then send at most one frame
+ * send returns BSP_OK only when the whole frame was accepted. On any other value a response frame and
+ * the posture frame stay queued and are retried next period; a periodic joint state frame is counted
+ * in drop_count and skipped. */
+typedef BSP_StatusTypeDef (*HostSendFn_t)(void *link, const uint8_t *data, uint16_t size);
+void Host_OnReceive(Host_t *host, const uint8_t *data, uint16_t size);
+void Host_ResetRx(Host_t *host);
+void Host_Step(Host_t *host, HostSendFn_t send, void *link);
+
 uint8_t Host_Crc8(const uint8_t *data, uint16_t length);
 uint16_t Host_Crc16(const uint8_t *data, uint16_t length);
 
