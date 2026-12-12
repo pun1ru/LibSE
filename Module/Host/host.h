@@ -6,6 +6,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "arm.h"
 #include "station.h"
 #include "uart_driver.h"
 
@@ -34,9 +35,9 @@
 
 #define HOST_JOINT_RECORD_SIZE      28U
 #define HOST_JOINT_STATE_HEAD_SIZE  12U
-/* 兑换站固定 3 个关节：缓冲区按 STATION_JOINT_COUNT 开，实际发送长度按 SIZE_OF(n)；记录布局与臂一致 */
+/* 关节状态缓冲区按 Arm 的最大关节数分配，Station 使用其中前 STATION_JOINT_COUNT 项。 */
 #define HOST_JOINT_STATE_SIZE_OF(n) (HOST_JOINT_STATE_HEAD_SIZE + (uint32_t)(n) * HOST_JOINT_RECORD_SIZE)
-#define HOST_JOINT_STATE_MAX_SIZE   HOST_JOINT_STATE_SIZE_OF(STATION_JOINT_COUNT)
+#define HOST_JOINT_STATE_MAX_SIZE   HOST_JOINT_STATE_SIZE_OF(ARM_MAX_JOINTS)
 #define HOST_JOINT_STATE_FRAME_MAX_SIZE (HOST_FRAME_OVERHEAD + HOST_JOINT_STATE_MAX_SIZE)
 #define HOST_ARM_POSTURE_SIZE       72U
 
@@ -119,9 +120,21 @@ typedef struct {
     uint8_t payload[HOST_DEVICE_INFO_SIZE];
 } HostReplyCache_t;
 
+typedef enum {
+    HOST_TARGET_ARM = 0,
+    HOST_TARGET_STATION
+} HostTargetType_t;
+
+typedef union {
+    Arm_t *arm;
+    Station_t *station;
+    void *object;
+} HostTarget_t;
+
 typedef struct {
     HostConfig_t config;
-    Station_t *station;
+    HostTargetType_t target_type;
+    HostTarget_t target;
     uint16_t divider_count;
     uint16_t sequence;
     uint32_t drop_count;
@@ -148,7 +161,8 @@ typedef struct {
     uint8_t frame[HOST_FRAME_MAX_SIZE];
 } Host_t;
 
-void Host_Init(Host_t *host, const HostConfig_t *config, Station_t *station);
+void Host_InitArm(Host_t *host, const HostConfig_t *config, Arm_t *arm);
+void Host_InitStation(Host_t *host, const HostConfig_t *config, Station_t *station);
 BaseType_t Host_BindUart(Host_t *host);
 void Host_Transmit(Host_t *host, UartInstance_t *uart);
 
