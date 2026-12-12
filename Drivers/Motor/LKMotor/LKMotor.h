@@ -18,7 +18,7 @@
 #define LK_SPEED_DPS_PER_LSB       1.0f
 #define LK_SPEED_COMMAND_SCALE     100.0f
 
-/* 扭矩常数取自选型册 LK_MOTOR.pdf 各型号规格表，单位 N*m/A，直接使用不再乘减速比 */
+/* 扭矩常数取自选型册 LK_MOTOR.pdf 各型号规格表，单位为电机侧 N*m/A；输出轴反馈力矩需乘减速比 */
 /* NM_PER_LSB = 扭矩常数 * 电流 LSB，即 iq 增加 1 对应的力矩 */
 #define LK_MG5010E_I10_GEAR_RATIO         10.0f
 #define LK_MG5010E_I10_TORQUE_CONSTANT    0.1f

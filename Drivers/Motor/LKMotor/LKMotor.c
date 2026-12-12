@@ -30,41 +30,47 @@
 
 typedef struct {
     float current_per_lsb;      /* iq 的 A/LSB，MG 66/4096，MF 33/4096 */
-    float torque_constant;      /* 电流到力矩的系数 N*m/A，直接使用，不再乘减速比 */
+    float torque_constant;      /* 电机侧扭矩常数 N*m/A；反馈力矩再乘减速比换算到输出轴 */
     float gear_ratio;
-    float iq_per_nm;
+    float iq_per_output_nm;     /* 1 N*m 输出轴力矩对应的 iq 原始值，已包含减速比 */
 } LKModelParam_t;
 
-#define LK_IQ_PER_NM(torque_constant, current_per_lsb) \
-    (1.0f / ((torque_constant) * (current_per_lsb)))
+#define LK_IQ_PER_OUTPUT_NM(torque_constant, current_per_lsb, gear_ratio) \
+    (1.0f / ((torque_constant) * (current_per_lsb) * (gear_ratio)))
 
-/* 扭矩常数取选型册规格表，直接使用，不乘减速比 */
+/* 扭矩常数取选型册规格表，为电机侧 N*m/A；反馈力矩乘减速比换算到输出轴 */
 static const LKModelParam_t lkModelParams[LK_MODEL_COUNT] =
 {
     [LK_MG6012E_I8] = {LK_MG_CURRENT_PER_LSB, LK_MG6012E_I8_TORQUE_CONSTANT,
                        LK_MG6012E_I8_GEAR_RATIO,
-                       LK_IQ_PER_NM(LK_MG6012E_I8_TORQUE_CONSTANT,
-                                    LK_MG_CURRENT_PER_LSB)},
+                       LK_IQ_PER_OUTPUT_NM(LK_MG6012E_I8_TORQUE_CONSTANT,
+                                           LK_MG_CURRENT_PER_LSB,
+                                           LK_MG6012E_I8_GEAR_RATIO)},
     [LK_MG5010E_I10] = {LK_MG_CURRENT_PER_LSB, LK_MG5010E_I10_TORQUE_CONSTANT,
                         LK_MG5010E_I10_GEAR_RATIO,
-                        LK_IQ_PER_NM(LK_MG5010E_I10_TORQUE_CONSTANT,
-                                     LK_MG_CURRENT_PER_LSB)},
+                        LK_IQ_PER_OUTPUT_NM(LK_MG5010E_I10_TORQUE_CONSTANT,
+                                            LK_MG_CURRENT_PER_LSB,
+                                            LK_MG5010E_I10_GEAR_RATIO)},
     [LK_MF4015] = {LK_MF_CURRENT_PER_LSB, LK_MF4015_TORQUE_CONSTANT,
                    LK_MF4015_GEAR_RATIO,
-                   LK_IQ_PER_NM(LK_MF4015_TORQUE_CONSTANT,
-                                LK_MF_CURRENT_PER_LSB)},
+                   LK_IQ_PER_OUTPUT_NM(LK_MF4015_TORQUE_CONSTANT,
+                                       LK_MF_CURRENT_PER_LSB,
+                                       LK_MF4015_GEAR_RATIO)},
     [LK_MF4005_25T] = {LK_MF_CURRENT_PER_LSB, LK_MF4005_25T_TORQUE_CONSTANT,
                        LK_MF4005_GEAR_RATIO,
-                       LK_IQ_PER_NM(LK_MF4005_25T_TORQUE_CONSTANT,
-                                    LK_MF_CURRENT_PER_LSB)},
+                       LK_IQ_PER_OUTPUT_NM(LK_MF4005_25T_TORQUE_CONSTANT,
+                                           LK_MF_CURRENT_PER_LSB,
+                                           LK_MF4005_GEAR_RATIO)},
     [LK_MG8016_I6] = {LK_MG8016_I6_CURRENT_PER_LSB, LK_MG8016_I6_TORQUE_CONSTANT,
                       LK_MG8016_I6_GEAR_RATIO,
-                      LK_IQ_PER_NM(LK_MG8016_I6_TORQUE_CONSTANT,
-                                   LK_MG8016_I6_CURRENT_PER_LSB)},
+                      LK_IQ_PER_OUTPUT_NM(LK_MG8016_I6_TORQUE_CONSTANT,
+                                          LK_MG8016_I6_CURRENT_PER_LSB,
+                                          LK_MG8016_I6_GEAR_RATIO)},
     [LK_MF4005_40T] = {LK_MF_CURRENT_PER_LSB, LK_MF4005_40T_TORQUE_CONSTANT,
                        LK_MF4005_GEAR_RATIO,
-                       LK_IQ_PER_NM(LK_MF4005_40T_TORQUE_CONSTANT,
-                                    LK_MF_CURRENT_PER_LSB)},
+                       LK_IQ_PER_OUTPUT_NM(LK_MF4005_40T_TORQUE_CONSTANT,
+                                           LK_MF_CURRENT_PER_LSB,
+                                           LK_MF4005_GEAR_RATIO)},
 };
 
 static uint16_t LKMotor_ReadU16(const uint8_t *data)
@@ -248,9 +254,9 @@ void LKMotor_SendCommand(LKMotor_t *motor)
     case MODE_CURRENT:
     case MODE_TORQUE:
     {
-        /* 力矩模式：N*m 按 iq_per_nm 换成 iq，之后与电流模式同一路径 */
+        /* 力矩模式：输出轴 N*m 按减速比和电机侧扭矩常数换成 iq */
         float iq = command->control_mode == MODE_TORQUE ?
-                   command->torque * lkModelParams[motor->motor_config.model].iq_per_nm :
+                   command->torque * lkModelParams[motor->motor_config.model].iq_per_output_nm :
                    command->current;
         setpoint = (int32_t)LKMotor_Limit(motor->base.inverse ? -iq : iq,
                                           LK_IQ_COMMAND_LIMIT);
@@ -396,7 +402,8 @@ void LKMotor_Feedback(LKMotor_t *motor, const uint8_t data[8], uint32_t rec_id)
         /* LK 回包的速度是转子侧转速（减速箱前），除以减速比换算到输出轴 */
         float speed_dps = (float)speed * LK_SPEED_DPS_PER_LSB / motor->base.gear_ratio;
         feedback->current = (float)iq * lkModelParams[motor->motor_config.model].current_per_lsb;
-        feedback->torque_nm = feedback->current * motor->base.torque_constant;
+        feedback->torque_nm = feedback->current * motor->base.torque_constant *
+                              motor->base.gear_ratio;
         feedback->velocity_rpm = speed_dps * LK_DPS_TO_RPM;
         feedback->omega_rads = speed_dps * MOTOR_DEG_TO_RAD;
         feedback->encoder = encoder;
