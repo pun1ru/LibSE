@@ -29,6 +29,9 @@
 #define HOST_MSG_ACK                0x04U
 #define HOST_MSG_JOINT_STATE        0x10U
 #define HOST_MSG_ARM_POSTURE        0x13U
+#define HOST_ACK_RESULT_BUSY               7U
+#define HOST_ACK_RESULT_OK                 0U
+
 #define HOST_MSG_STATION_MODE       0x25U
 #define HOST_MSG_SET_HOST_TARGET    0x23U
 #define HOST_MSG_PARAM_READ         0x28U
