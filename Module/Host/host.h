@@ -190,7 +190,9 @@ typedef struct {
     uint8_t frame[HOST_FRAME_MAX_SIZE];
 } Host_t;
 
+#ifndef HOST_STATION_ONLY
 void Host_InitArm(Host_t *host, const HostConfig_t *config, Arm_t *arm);
+#endif
 void Host_InitStation(Host_t *host, const HostConfig_t *config, Station_t *station);
 typedef struct {
     Host_t *owner;

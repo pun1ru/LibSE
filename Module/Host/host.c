@@ -154,6 +154,7 @@ static void Host_PutFloat(uint8_t *out, float value)
     Host_PutU32(out, bits);
 }
 
+#ifndef HOST_STATION_ONLY
 static float Host_GetFloat(const uint8_t *in)
 {
     uint32_t bits = (uint32_t)in[0] |
@@ -165,6 +166,8 @@ static float Host_GetFloat(const uint8_t *in)
     memcpy(&value, &bits, sizeof(value));
     return value;
 }
+
+#endif
 
 static int8_t Host_ClampTemperature(float temperature)
 {
@@ -316,6 +319,7 @@ static void Host_PackJointState(Host_t *host, uint8_t *payload)
     }
 }
 
+#ifndef HOST_STATION_ONLY
 static void Host_PackArmTargetPosture(const Arm_t *arm, uint8_t *payload)
 {
     IkSrs7Branch_t branch;
@@ -357,7 +361,7 @@ static void Host_PackArmTargetPosture(const Arm_t *arm, uint8_t *payload)
         Host_PutFloat(payload + HOST_POSTURE_OFFSET_TARGET_YAW, target_euler[2]);
     }
 }
-
+#endif
 static void Host_PackStationPosture(const Station_t *station, uint8_t *payload)
 {
     const StationObserver_t *observer = &station->observer;
@@ -374,9 +378,11 @@ static void Host_PackStationPosture(const Station_t *station, uint8_t *payload)
 
 static void Host_PackTargetPosture(Host_t *host, uint8_t *payload)
 {
+#ifndef HOST_STATION_ONLY
     if (host->target_type == HOST_TARGET_ARM)
         Host_PackArmTargetPosture(host->target.arm, payload);
     else
+#endif
         Host_PackStationPosture(host->target.station, payload);
 }
 
@@ -847,8 +853,10 @@ static void Host_ProcessParamRead(Host_t *host, const HostRequest_t *request)
 static void Host_ProcessSetTarget(Host_t *host, const HostRequest_t *request)
 {
     uint8_t action;
+#ifndef HOST_STATION_ONLY
     uint8_t joint;
     float target_deg;
+#endif
     bool accepted = false;
 
     if (request->overflow != 0U || request->length != HOST_SET_HOST_TARGET_SIZE)
@@ -860,9 +868,11 @@ static void Host_ProcessSetTarget(Host_t *host, const HostRequest_t *request)
         return;
     }
 
-    joint = request->payload[0];
     action = request->payload[1];
+#ifndef HOST_STATION_ONLY
+    joint = request->payload[0];
     target_deg = Host_GetFloat(request->payload + 4U);
+#endif
     if (host->target_type == HOST_TARGET_STATION)
     {
         if (action == HOST_TARGET_ACTION_STOP_ALL) accepted = true;
@@ -873,6 +883,7 @@ static void Host_ProcessSetTarget(Host_t *host, const HostRequest_t *request)
             return;
         }
     }
+#ifndef HOST_STATION_ONLY
     else if (action == HOST_TARGET_ACTION_STOP_ALL)
     {
         Arm_StopHostControl(host->target.arm);
@@ -889,6 +900,7 @@ static void Host_ProcessSetTarget(Host_t *host, const HostRequest_t *request)
                 action == HOST_TARGET_ACTION_SET_CLOSED, multi_turn) == ARM_HOST_TARGET_OK;
         }
     }
+#endif
     else
     {
         if ((request->flags & HOST_FRAME_FLAG_ACK_REQ) != 0U)
@@ -968,6 +980,7 @@ static void Host_ProcessCommands(Host_t *host)
     {
         Host_ProcessRequest(host, &request);
     }
+#ifndef HOST_STATION_ONLY
     if (host->target_type == HOST_TARGET_ARM)
     {
         Arm_t *arm = host->target.arm;
@@ -976,6 +989,8 @@ static void Host_ProcessCommands(Host_t *host)
             (host->ever_rx == 0U || Host_ElapsedMs(now_ms, host->last_rx_ms) > HOST_LINK_TIMEOUT_MS))
             Arm_StopHostControl(arm);
     }
+#endif
+
 }
 
 static void Host_InitTarget(Host_t *host, const HostConfig_t *config,
@@ -989,11 +1004,12 @@ static void Host_InitTarget(Host_t *host, const HostConfig_t *config,
         host->config.param.state_divider = 1U;
 }
 
+#ifndef HOST_STATION_ONLY
 void Host_InitArm(Host_t *host, const HostConfig_t *config, Arm_t *arm)
 {
     Host_InitTarget(host, config, HOST_TARGET_ARM, arm);
 }
-
+#endif
 void Host_InitStation(Host_t *host, const HostConfig_t *config, Station_t *station)
 {
     Host_InitTarget(host, config, HOST_TARGET_STATION, station);
