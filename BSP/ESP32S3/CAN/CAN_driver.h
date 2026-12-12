@@ -19,7 +19,7 @@ extern "C" {
  * ESP32-S3 版 CAN BSP，基于片上 TWAI 控制器（只支持经典 CAN，一个控制器）。
  * 对外接口、结构体和绑定方式与 STM32H7 版保持一致：
  * 上层仍然用 CanInstance_t 登记，CAN_BindRx 绑定接收，CANTransmit_* 入队发送。
- * 区别：FDCAN_HandleTypeDef 在这里是 TWAI 节点句柄的别名，
+ * 区别：BSP_CAN_Handle_t 在这里是 TWAI 节点句柄的别名，
  * 引脚和波特率由 CanInstance_t 里的 cfg 提供。
  */
 typedef struct CanHandle {
@@ -28,7 +28,7 @@ typedef struct CanHandle {
     gpio_num_t rx_pin;
     uint32_t bitrate;       /* 默认 1000000 */
     uint8_t started;
-} FDCAN_HandleTypeDef;
+} BSP_CAN_Handle_t;
 
 #define CAN_TX_QUEUE_LENGTH 16U
 #define CAN_STANDARD_ID_MAX 0x7FFU
@@ -107,7 +107,14 @@ typedef struct {
 } CanRxExtendedBinding_t;
 
 typedef struct {
-    FDCAN_HandleTypeDef *can;
+    twai_frame_t frame;
+    uint8_t data[CAN_FRAME_DATA_MAX];
+    uint8_t busy;
+} CanTxSlot_t;
+
+typedef struct {
+    BSP_CAN_Handle_t *can;
+    CanTxSlot_t slots[CAN_TX_QUEUE_LENGTH + 1U];
     CANTxMonitor monitor;
     QueueHandle_t tx_queue;
     SemaphoreHandle_t tx_mutex;
@@ -119,7 +126,7 @@ typedef struct {
 } CanInstance_t;
 
 typedef struct {
-    FDCAN_HandleTypeDef *can;
+    BSP_CAN_Handle_t *can;
     uint32_t id;
     uint8_t extended;
     uint8_t data[CAN_FRAME_DATA_MAX];
@@ -142,36 +149,36 @@ void CAN_RegisterInstances(CanInstance_t *instances, uint8_t count);
 CanInstance_t *CAN_GetInstances(uint8_t *count);
 uint8_t CAN_GetInstanceCount(void);
 
-void can_bsp_init(void);
+void BSP_CAN_Start(void);
 void can_filter_init(void);
 void CAN_MonitorPoll(void);
-uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint16_t id,
+uint8_t BSP_CAN_SendStandard(BSP_CAN_Handle_t *hfdcan, uint16_t id,
                          const uint8_t *data, uint32_t len);
-uint8_t fdcanx_send_data_ext(FDCAN_HandleTypeDef *hfdcan, uint32_t id,
+uint8_t BSP_CAN_SendExtended(BSP_CAN_Handle_t *hfdcan, uint32_t id,
                              const uint8_t *data, uint32_t len);
 
 BaseType_t CANTransmit_QueueInit(void);
-BaseType_t CANTransmit_Enqueue(FDCAN_HandleTypeDef *hcan, uint16_t std_id,
+BaseType_t CANTransmit_Enqueue(BSP_CAN_Handle_t *hcan, uint16_t std_id,
                                const uint8_t data[CAN_FRAME_DATA_MAX]);
-BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
+BaseType_t CANTransmit_EnqueueLength(BSP_CAN_Handle_t *hcan,
                                      uint16_t std_id, const uint8_t *data,
                                      uint8_t len);
-BaseType_t CANTransmit_EnqueueExtendedLength(FDCAN_HandleTypeDef *hcan,
+BaseType_t CANTransmit_EnqueueExtendedLength(BSP_CAN_Handle_t *hcan,
                                              uint32_t ext_id,
                                              const uint8_t *data,
                                              uint8_t len);
 BaseType_t CANTransmit_EnqueueExtended(
-    FDCAN_HandleTypeDef *hcan, uint32_t ext_id,
+    BSP_CAN_Handle_t *hcan, uint32_t ext_id,
     const uint8_t data[CAN_FRAME_DATA_MAX]);
-void CANTransmit_U8(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
+void CANTransmit_U8(BSP_CAN_Handle_t *hcan, uint32_t std_id,
                     uint8_t aData[]);
-void CANTransmit_I16(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
+void CANTransmit_I16(BSP_CAN_Handle_t *hcan, uint32_t std_id,
                      int16_t output1, int16_t output2, int16_t output3,
                      int16_t output4);
 
 /* Compatibility entry points used by older task code. */
-void CANInitialize(FDCAN_HandleTypeDef *hcan);
-void CANReceiveEnable(FDCAN_HandleTypeDef *hcan);
+void CANInitialize(BSP_CAN_Handle_t *hcan);
+void CANReceiveEnable(BSP_CAN_Handle_t *hcan);
 
 #ifdef __cplusplus
 }

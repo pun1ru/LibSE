@@ -54,7 +54,7 @@ typedef struct {
     uint32_t feedback_id;
 } RSMotor_t;
 
-void RSMotor_Init(RSMotor_t *motor, FDCAN_HandleTypeDef *can,
+void RSMotor_Init(RSMotor_t *motor, BSP_CAN_Handle_t *can,
                   const RSMotorConfig_t *config);
 void RSMotor_SendCommand(RSMotor_t *motor);
 void RSMotor_RequestFeedback(RSMotor_t *motor);

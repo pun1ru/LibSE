@@ -333,8 +333,19 @@ void Station_Run(Station_t *station)
     }
     if (station->observer.feedback_valid_mask != STATION_ALL_JOINTS_MASK)
     {
-        Station_StopOutput(station);
+        Station_Disable(station);
         return;
     }
     Station_PositionControl(station);
+}
+
+bool Station_SetRelay(Station_t *station, bool enabled)
+{
+    if (station == NULL || station->config.periph.relay == NULL) {
+        return false;
+    }
+    const GpioInstance_t *relay = station->config.periph.relay;
+    const bool high = enabled == (relay->active_level == BSP_GPIO_LEVEL_HIGH);
+    BSP_GPIO_Write(&relay->pin, high ? BSP_GPIO_LEVEL_HIGH : BSP_GPIO_LEVEL_LOW);
+    return true;
 }

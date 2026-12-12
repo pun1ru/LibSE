@@ -65,6 +65,9 @@ static int BLE_AccessRx(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctx
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_UNLIKELY;
     }
+    if (!tx_subscribed || conn != conn_handle) {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
     if (cfg.on_receive == NULL) {
         return 0;
     }
@@ -145,6 +148,7 @@ static int BLE_GapEvent(struct ble_gap_event *event, void *arg)
         if (event->subscribe.attr_handle == tx_attr_handle) {
             tx_subscribed = event->subscribe.cur_notify ? 1U : 0U;
             link_epoch++;
+            if (!tx_subscribed) BLE_NotifyState(0U);
         }
         break;
     default:

@@ -15,10 +15,11 @@
 #ifndef __WS2812_H__
 #define __WS2812_H__
 
+#include "../../BSP/STM32H7/bsp_handles.h"
 #include "main.h"
 
 /*---------------------------------------------------------------------------SPI 板载单灯-----------------------------------------------------*/
-void WS2812_SPI_Init(SPI_HandleTypeDef *hspi);
+void WS2812_SPI_Init(BSP_SPI_Handle_t *hspi);
 
 void WS2812_SPI_Ctrl(uint8_t r, uint8_t g, uint8_t b);
 

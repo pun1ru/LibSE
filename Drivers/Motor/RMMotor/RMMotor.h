@@ -44,7 +44,7 @@ typedef struct {
 typedef struct RMMotor RMMotor_t;
 
 typedef struct {
-    FDCAN_HandleTypeDef *can;
+    BSP_CAN_Handle_t *can;
     uint16_t tx_id;
     RMMotor_t *motors[4];
 } RMMotorGroup_t;
@@ -60,7 +60,7 @@ struct RMMotor {
  * A CAN bus must have only one group for each TX ID. Feedback IDs can
  * also overlap between C610/C620 and GM6020.
  */
-void RMMotorGroup_Init(RMMotorGroup_t *group, FDCAN_HandleTypeDef *can,
+void RMMotorGroup_Init(RMMotorGroup_t *group, BSP_CAN_Handle_t *can,
                        uint16_t tx_id);
 void RMMotor_Init(RMMotor_t *motor, RMMotorGroup_t *group,
                   const RMMotorConfig_t *config);

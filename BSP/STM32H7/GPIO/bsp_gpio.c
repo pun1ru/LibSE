@@ -5,8 +5,10 @@ static uint8_t BSP_GPIO_IsValidPin(const BSP_GPIO_Pin_t *pin)
     return pin != NULL && pin->port != NULL && pin->pin != 0U;
 }
 
-BSP_StatusTypeDef BSP_GPIO_EnableClock(GPIO_TypeDef *port)
+BSP_StatusTypeDef BSP_GPIO_EnableClock(const BSP_GPIO_Pin_t *pin)
 {
+    GPIO_TypeDef *port = pin != NULL ? pin->port : NULL;
+
     if (port == GPIOA) {
         __HAL_RCC_GPIOA_CLK_ENABLE();
     } else if (port == GPIOB) {
@@ -44,7 +46,7 @@ BSP_StatusTypeDef BSP_GPIO_Init(const BSP_GPIO_Config_t *config)
     if (config == NULL || !BSP_GPIO_IsValidPin(&config->pin)) {
         return BSP_ERROR;
     }
-    if (BSP_GPIO_EnableClock(config->pin.port) != BSP_OK) {
+    if (BSP_GPIO_EnableClock(&config->pin) != BSP_OK) {
         return BSP_ERROR;
     }
 
