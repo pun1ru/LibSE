@@ -1,6 +1,7 @@
 #ifndef UART_DRIVER_H
 #define UART_DRIVER_H
 
+#include "../bsp_handles.h"
 #include "usart.h"
 #include "../../bsp_status.h"
 #include "../../bsp_critical.h"
@@ -62,7 +63,7 @@ struct UartInstance;
 typedef void (*UartTxCallback_t)(void *context, struct UartInstance *uart);
 
 typedef struct UartInstance {
-    UART_HandleTypeDef *huart;
+    BSP_UART_Handle_t *huart;
     uint8_t *rx_buffer[2];      /* 双缓冲区 */
     uint8_t *tx_buffer;
     uint16_t rx_capacity;

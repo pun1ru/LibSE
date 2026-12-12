@@ -78,7 +78,7 @@ struct Motor_t {
     Feedback_t feedback;
     MotorCmd_t motorcmd;
     MotorOps_t motorops;
-    FDCAN_HandleTypeDef *can;
+    BSP_CAN_Handle_t *can;
     uint32_t feedback_id;
     uint32_t feedback_id_mask;
     uint16_t zero_point;
@@ -99,7 +99,7 @@ static inline float Motor_Direction(const Motor_t *motor)
 }
 
 /* Initialize the common base before assigning driver-specific callbacks. */
-void Motor_BaseInit(Motor_t *motor, FDCAN_HandleTypeDef *can,
+void Motor_BaseInit(Motor_t *motor, BSP_CAN_Handle_t *can,
                     uint16_t zero_point, bool inverse, float gear_ratio);
 
 /* Bind a standard or extended feedback frame. Extended IDs use the mask. */

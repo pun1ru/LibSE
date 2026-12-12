@@ -95,7 +95,7 @@ uint8_t CAN_GetInstanceCount(void)
     return can_registry_count;
 }
 
-static CanInstance_t *CAN_InstanceFor(FDCAN_HandleTypeDef *hcan)
+static CanInstance_t *CAN_InstanceFor(BSP_CAN_Handle_t *hcan)
 {
     if (hcan == NULL || can_registry == NULL) {
         return NULL;
@@ -108,7 +108,7 @@ static CanInstance_t *CAN_InstanceFor(FDCAN_HandleTypeDef *hcan)
     return NULL;
 }
 
-static QueueHandle_t CANTransmit_QueueFor(FDCAN_HandleTypeDef *hcan)
+static QueueHandle_t CANTransmit_QueueFor(BSP_CAN_Handle_t *hcan)
 {
     CanInstance_t *instance = CAN_InstanceFor(hcan);
     return (instance != NULL) ? instance->tx_queue : NULL;
@@ -205,7 +205,7 @@ static bool CAN_OnStateChange(twai_node_handle_t handle,
 
 static esp_err_t CAN_StartNode(CanInstance_t *instance)
 {
-    FDCAN_HandleTypeDef *h = instance->can;
+    BSP_CAN_Handle_t *h = instance->can;
     twai_onchip_node_config_t cfg = {
         .io_cfg = {
             .tx = h->tx_pin,
@@ -246,7 +246,7 @@ void can_filter_init(void)
 {
 }
 
-void CANReceiveEnable(FDCAN_HandleTypeDef *hcan)
+void CANReceiveEnable(BSP_CAN_Handle_t *hcan)
 {
     CanInstance_t *instance = CAN_InstanceFor(hcan);
 
@@ -255,12 +255,12 @@ void CANReceiveEnable(FDCAN_HandleTypeDef *hcan)
     }
 }
 
-void CANInitialize(FDCAN_HandleTypeDef *hcan)
+void CANInitialize(BSP_CAN_Handle_t *hcan)
 {
     CANReceiveEnable(hcan);
 }
 
-void can_bsp_init(void)
+void BSP_CAN_Start(void)
 {
     for (uint8_t i = 0U; i < can_registry_count; ++i) {
         if (can_registry[i].can == NULL) {
@@ -362,7 +362,7 @@ void CAN_MonitorPoll(void)
 
 /* ---------------------------------------------------------------- 发送 */
 
-static uint8_t CAN_SendFrame(FDCAN_HandleTypeDef *hfdcan, uint32_t id,
+static uint8_t CAN_SendFrame(BSP_CAN_Handle_t *hfdcan, uint32_t id,
                              uint8_t extended, const uint8_t *data,
                              uint32_t len)
 {
@@ -416,19 +416,19 @@ static uint8_t CAN_SendFrame(FDCAN_HandleTypeDef *hfdcan, uint32_t id,
     return 0U;
 }
 
-uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint16_t id,
+uint8_t BSP_CAN_SendStandard(BSP_CAN_Handle_t *hfdcan, uint16_t id,
                          const uint8_t *data, uint32_t len)
 {
     return CAN_SendFrame(hfdcan, id, 0U, data, len);
 }
 
-uint8_t fdcanx_send_data_ext(FDCAN_HandleTypeDef *hfdcan, uint32_t id,
+uint8_t BSP_CAN_SendExtended(BSP_CAN_Handle_t *hfdcan, uint32_t id,
                              const uint8_t *data, uint32_t len)
 {
     return CAN_SendFrame(hfdcan, id, 1U, data, len);
 }
 
-BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
+BaseType_t CANTransmit_EnqueueLength(BSP_CAN_Handle_t *hcan,
                                      uint16_t std_id, const uint8_t *data,
                                      uint8_t len)
 {
@@ -450,7 +450,7 @@ BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
     return xQueueSend(queue, &frame, 0U);
 }
 
-BaseType_t CANTransmit_EnqueueExtendedLength(FDCAN_HandleTypeDef *hcan,
+BaseType_t CANTransmit_EnqueueExtendedLength(BSP_CAN_Handle_t *hcan,
                                              uint32_t ext_id,
                                              const uint8_t *data,
                                              uint8_t len)
@@ -474,25 +474,25 @@ BaseType_t CANTransmit_EnqueueExtendedLength(FDCAN_HandleTypeDef *hcan,
 }
 
 BaseType_t CANTransmit_EnqueueExtended(
-    FDCAN_HandleTypeDef *hcan, uint32_t ext_id,
+    BSP_CAN_Handle_t *hcan, uint32_t ext_id,
     const uint8_t data[CAN_FRAME_DATA_MAX])
 {
     return CANTransmit_EnqueueExtendedLength(hcan, ext_id, data,
                                              CAN_FRAME_DATA_MAX);
 }
 
-BaseType_t CANTransmit_Enqueue(FDCAN_HandleTypeDef *hcan, uint16_t std_id,
+BaseType_t CANTransmit_Enqueue(BSP_CAN_Handle_t *hcan, uint16_t std_id,
                                const uint8_t data[CAN_FRAME_DATA_MAX])
 {
     return CANTransmit_EnqueueLength(hcan, std_id, data, CAN_FRAME_DATA_MAX);
 }
 
-void CANTransmit_U8(FDCAN_HandleTypeDef *hcan, uint32_t std_id, uint8_t data[])
+void CANTransmit_U8(BSP_CAN_Handle_t *hcan, uint32_t std_id, uint8_t data[])
 {
-    (void)fdcanx_send_data(hcan, (uint16_t)std_id, data, CAN_FRAME_DATA_MAX);
+    (void)BSP_CAN_SendStandard(hcan, (uint16_t)std_id, data, CAN_FRAME_DATA_MAX);
 }
 
-void CANTransmit_I16(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
+void CANTransmit_I16(BSP_CAN_Handle_t *hcan, uint32_t std_id,
                      int16_t output1, int16_t output2, int16_t output3,
                      int16_t output4)
 {
@@ -503,5 +503,5 @@ void CANTransmit_I16(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
         data[2U * i] = (uint8_t)((uint16_t)values[i] >> 8U);
         data[2U * i + 1U] = (uint8_t)values[i];
     }
-    (void)fdcanx_send_data(hcan, (uint16_t)std_id, data, CAN_FRAME_DATA_MAX);
+    (void)BSP_CAN_SendStandard(hcan, (uint16_t)std_id, data, CAN_FRAME_DATA_MAX);
 }

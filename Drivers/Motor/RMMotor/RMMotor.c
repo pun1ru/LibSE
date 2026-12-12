@@ -72,7 +72,7 @@ static void RMMotor_Disable(Motor_t *base)
     RMMotor_SendGroupCommand(motor);
 }
 
-void RMMotorGroup_Init(RMMotorGroup_t *group, FDCAN_HandleTypeDef *can,
+void RMMotorGroup_Init(RMMotorGroup_t *group, BSP_CAN_Handle_t *can,
                        uint16_t tx_id)
 {
     memset(group, 0, sizeof(*group));

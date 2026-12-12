@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "CAN_driver.h"
+#include "bsp_gpio.h"
 #include "LKMotor.h"
 #include "Motor.h"
 #include "arm_dynamics.h"
@@ -35,6 +36,7 @@ typedef enum {
 /* 外设层 / 电机层 */
 typedef struct {
     CanInstance_t *can[STATION_JOINT_COUNT];
+    const GpioInstance_t *relay;
 } StationPeriph_t;
 
 typedef struct {
@@ -123,6 +125,7 @@ typedef struct {
 
 /* 初始化三个 MG8016E-i6 LK 电机并绑定 CAN 反馈，不发送使能或力矩指令。 */
 bool Station_Init(Station_t *station, const StationConfig_t *config);
+bool Station_SetRelay(Station_t *station, bool enabled);
 
 /* 放于固定周期任务中。未使能时只观测并请求反馈，不输出闭环力矩。 */
 void Station_Run(Station_t *station);

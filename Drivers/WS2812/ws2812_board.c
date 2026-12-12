@@ -2,7 +2,7 @@
 
 #include <stddef.h>
 
-static SPI_HandleTypeDef *ws2812_spi;
+static BSP_SPI_Handle_t *ws2812_spi;
 
 typedef struct {
     uint8_t active;
@@ -19,7 +19,7 @@ static WS2812_BreatheState_t breathe_state;
 #define WS2812_SPI_LOW  0x60U
 #define WS2812_SPI_HIGH 0x78U
 
-void WS2812_SPI_Init(SPI_HandleTypeDef *hspi)
+void WS2812_SPI_Init(BSP_SPI_Handle_t *hspi)
 {
     ws2812_spi = hspi;
 }

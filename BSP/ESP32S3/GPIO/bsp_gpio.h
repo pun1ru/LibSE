@@ -27,6 +27,11 @@ typedef enum {
     BSP_GPIO_LEVEL_HIGH = 1
 } BSP_GPIO_Level_t;
 
+typedef struct {
+    BSP_GPIO_Pin_t pin;
+    BSP_GPIO_Level_t active_level;
+} GpioInstance_t;
+
 /* 外部中断回调，在中断里执行，保持简短 */
 typedef void (*BSP_GPIO_ExtiCallback_t)(void *context);
 

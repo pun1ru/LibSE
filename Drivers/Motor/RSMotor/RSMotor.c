@@ -278,7 +278,7 @@ static void RSMotor_FeedbackFromBase(Motor_t *base, const uint8_t *data,
     RSMotor_Feedback((RSMotor_t *)base, data, rec_id);
 }
 
-void RSMotor_Init(RSMotor_t *motor, FDCAN_HandleTypeDef *can,
+void RSMotor_Init(RSMotor_t *motor, BSP_CAN_Handle_t *can,
                   const RSMotorConfig_t *config)
 {
     memset(motor, 0, sizeof(*motor));

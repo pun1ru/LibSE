@@ -24,11 +24,16 @@ typedef enum {
     BSP_GPIO_LEVEL_HIGH = 1
 } BSP_GPIO_Level_t;
 
+typedef struct {
+    BSP_GPIO_Pin_t pin;
+    BSP_GPIO_Level_t active_level;
+} GpioInstance_t;
+
 /*
  * Enable the AHB clock for a GPIO port.
  * Returns BSP_ERROR when port is NULL or not supported by STM32H7.
  */
-BSP_StatusTypeDef BSP_GPIO_EnableClock(GPIO_TypeDef *port);
+BSP_StatusTypeDef BSP_GPIO_EnableClock(const BSP_GPIO_Pin_t *pin);
 
 /*
  * Configure one or more pins on the same port.

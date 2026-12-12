@@ -88,6 +88,7 @@
 
 _Static_assert(HOST_JOINT_STATE_MAX_SIZE <= HOST_FRAME_MAX_PAYLOAD, "JOINT_STATE 最大负载超过一帧");
 
+#define HOST_ACK_RESULT_BUSY               7U
 #define HOST_ACK_RESULT_OK                 0U
 #define HOST_ACK_RESULT_BAD_PARAM          3U
 #define HOST_ACK_RESULT_BAD_LENGTH         4U
@@ -253,7 +254,7 @@ static void Host_PackStationJointRecord(const Station_t *station, uint8_t joint,
 {
     const Feedback_t *feedback = &station->config.motor.joint[joint]->base.feedback;
     const float direction = station->config.param.direction[joint] < 0 ? -1.0f : 1.0f;
-    const uint8_t flags = feedback->status != MOTOR_NO_FEEDBACK ? HOST_JOINT_FLAG_ONLINE : 0U;
+    const uint8_t flags = (station->observer.feedback_valid_mask & (1U << joint)) ? HOST_JOINT_FLAG_ONLINE : 0U;
 
     /* Station has no host-target mode yet: HOST_TARGET_VALID / HOST_CLOSED_LOOP stay 0. */
     Host_PutFloat(out + HOST_REC_OFFSET_ANGLE, station->observer.joint_deg[joint]);
@@ -284,7 +285,13 @@ static void Host_PackJointState(Host_t *host, uint8_t *payload)
         if ((arm->state == ARM_HOST || arm->state == ARM_IK) && arm->host.host_closed_loop_mask != 0U)
             flags |= HOST_FLAG_HOST_CLOSED_LOOP;
     }
-    if (host->ever_rx != 0U && Host_ElapsedMs(now_ms, host->last_rx_ms) <= HOST_LINK_TIMEOUT_MS)
+    BSP_CRITICAL_ENTER();
+    if (host->control.remote) flags |= HOST_FLAG_RC_ONLINE;
+    if (host->control.owner) flags |= HOST_FLAG_STATION_OWNER;
+    if (host->control.alive) flags |= HOST_FLAG_HOST_LINK_OK;
+    BSP_CRITICAL_EXIT();
+    if (host->target_type == HOST_TARGET_ARM && host->ever_rx != 0U &&
+        Host_ElapsedMs(now_ms, host->last_rx_ms) <= HOST_LINK_TIMEOUT_MS)
         flags |= HOST_FLAG_HOST_LINK_OK;
     if (host->ever_cmd != 0U)
     {
@@ -384,6 +391,44 @@ static void Host_DropRxPrefix(Host_t *host, uint16_t count)
     host->rx_length = (uint16_t)(host->rx_length - count);
 }
 
+static bool Host_StationFrame(Host_t *host, const uint8_t *frame, uint8_t length)
+{
+    HostStationLink_t *link = &host->control;
+    const uint8_t *data = frame + HOST_FRAME_HEADER_SIZE;
+    const TickType_t now = xTaskGetTickCountFromISR();
+    if (frame[HOST_OFFSET_TYPE] == HOST_MSG_HEARTBEAT && length == 8U)
+    {
+        const uint32_t frames = (uint32_t)Host_GetU16(data + 4U) |
+                                ((uint32_t)Host_GetU16(data + 6U) << 16U);
+        if (!link->seen || frames != link->peer_frames)
+        {
+            if (!link->alive || now - link->heartbeat_tick >= pdMS_TO_TICKS(HOST_LINK_TIMEOUT_MS))
+            {
+                link->epoch++;
+                link->eligible = 0U;
+            }
+            link->seen = 1U;
+            link->peer_frames = frames;
+            link->heartbeat_tick = now;
+            link->alive = 1U;
+        }
+        return true;
+    }
+    if (frame[HOST_OFFSET_TYPE] != HOST_MSG_STATION_MODE)
+        return false;
+    if (length != 1U || data[0] > STATION_PD)
+        return false;
+    if (data[0] != STATION_PROTECTED && (link->pending || link->reply))
+        return false;
+    link->seq = Host_GetU16(frame + HOST_OFFSET_SEQUENCE);
+    link->requested = data[0];
+    link->eligible = link->alive && !link->remote && now - link->heartbeat_tick < pdMS_TO_TICKS(HOST_LINK_TIMEOUT_MS);
+    link->command_tick = now;
+    link->pending = 1U;
+    link->reply = 0U;
+    return true;
+}
+
 static void Host_EnqueueRequest(Host_t *host, const uint8_t *frame, uint16_t total)
 {
     const uint8_t length = frame[HOST_OFFSET_LENGTH];
@@ -394,6 +439,11 @@ static void Host_EnqueueRequest(Host_t *host, const uint8_t *frame, uint16_t tot
     (void)total;
 
     saved = BSP_CRITICAL_ENTER_FROM_ISR();
+    if (host->target_type == HOST_TARGET_STATION && Host_StationFrame(host, frame, length))
+    {
+        BSP_CRITICAL_EXIT_FROM_ISR(saved);
+        return;
+    }
     next = (uint16_t)((host->rx_head + 1U) % HOST_RX_QUEUE_SIZE);
     if (next == host->rx_tail)
     {
@@ -510,7 +560,16 @@ void Host_OnReceive(Host_t *host, const uint8_t *data, uint16_t size)
 
 void Host_ResetRx(Host_t *host)
 {
+    UBaseType_t saved = BSP_CRITICAL_ENTER_FROM_ISR();
+    host->control.epoch++;
+    host->control.seen = 0U;
+    host->control.alive = 0U;
+    host->control.pending = 0U;
+    host->control.reply = 0U;
+    host->rx_tail = host->rx_head;
+    host->ever_rx = 0U;
     host->rx_length = 0U;
+    BSP_CRITICAL_EXIT_FROM_ISR(saved);
 }
 
 static void Host_OnUartReceive(void *context, const uint8_t *data, uint16_t size)
@@ -881,6 +940,11 @@ static void Host_ProcessRequest(Host_t *host, const HostRequest_t *request)
                host->target_type == HOST_TARGET_ARM ? "7axisArm" : "station\0", 8U);
         Host_QueueReply(host, request, HOST_MSG_DEVICE_INFO, payload, HOST_DEVICE_INFO_SIZE);
         break;
+    case HOST_MSG_STATION_MODE:
+        if (request->length != 1U) Host_MakeAck(host, request, HOST_ACK_RESULT_BAD_LENGTH, 0U);
+        else if (request->payload[0] > STATION_PD) Host_MakeAck(host, request, HOST_ACK_RESULT_BAD_PARAM, 0U);
+        else Host_MakeAck(host, request, HOST_ACK_RESULT_BUSY, 0U);
+        break;
     case HOST_MSG_PARAM_READ:
         Host_ProcessParamRead(host, request);
         break;
@@ -940,10 +1004,116 @@ static BSP_StatusTypeDef Host_UartSend(void *link, const uint8_t *data, uint16_t
     return UART_TransmitDMAEx((UartInstance_t *)link, data, size);
 }
 
+static bool Host_Fresh(const HostStationLink_t *link, TickType_t now)
+{
+    return link->alive && now - link->heartbeat_tick < pdMS_TO_TICKS(HOST_LINK_TIMEOUT_MS);
+}
+
+void Host_StationSync(HostStationControl_t *control, Station_t *station,
+                      Host_t *uart, Host_t *ble, bool remote)
+{
+    Host_t *links[] = {uart, ble};
+    HostStationLink_t requests[2] = {0};
+    bool lost = control->remote && !remote;
+    bool protect = false;
+    BSP_CRITICAL_ENTER();
+    const TickType_t now = xTaskGetTickCount();
+    for (unsigned index = 0; index < 2; ++index)
+    {
+        if (!links[index]) continue;
+        HostStationLink_t *link = &links[index]->control;
+        link->remote = remote;
+        if (!Host_Fresh(link, now)) link->alive = 0U;
+        requests[index] = *link;
+        if (link->pending && link->requested == STATION_PROTECTED) protect = true;
+        if (control->owner == links[index] && (!link->alive || control->epoch != link->epoch ||
+            station->state == STATION_PROTECTED || station->observer.feedback_valid_mask != STATION_ALL_JOINTS_MASK))
+            lost = true;
+    }
+    BSP_CRITICAL_EXIT();
+    if (remote || lost || protect)
+    {
+        if (!remote || control->owner) Station_SetState(station, STATION_PROTECTED);
+        control->owner = NULL;
+    }
+    control->remote = remote;
+    for (unsigned index = 0; index < 2; ++index)
+    {
+        Host_t *host = links[index];
+        if (!host) continue;
+        const HostStationLink_t *request = &requests[index];
+        if (!request->pending) continue;
+        uint8_t detail = 0U;
+        if (remote) detail = 1U;
+        else if (request->requested != STATION_PROTECTED)
+        {
+            if (lost || protect || !request->eligible || !request->alive || now - request->command_tick >= pdMS_TO_TICKS(HOST_LINK_TIMEOUT_MS)) detail = 2U;
+            else if (control->owner && control->owner != host) detail = 3U;
+            else if (!Station_SetState(station, (StationState_t)request->requested)) detail = 4U;
+            else
+            {
+                control->owner = host;
+                control->epoch = request->epoch;
+            }
+        }
+        BSP_CRITICAL_ENTER();
+        HostStationLink_t *link = &host->control;
+        const bool current = link->pending && link->epoch == request->epoch &&
+                             link->seq == request->seq && link->requested == request->requested;
+        if (current)
+        {
+            link->pending = 0U;
+            link->reply = 1U;
+            link->result = detail ? HOST_ACK_RESULT_BUSY : HOST_ACK_RESULT_OK;
+            link->detail = detail;
+        }
+        BSP_CRITICAL_EXIT();
+        if (!current && control->owner == host)
+        {
+            control->owner = NULL;
+            Station_SetState(station, STATION_PROTECTED);
+        }
+    }
+    BSP_CRITICAL_ENTER();
+    uart->control.owner = control->owner == uart;
+    if (ble) ble->control.owner = control->owner == ble;
+    BSP_CRITICAL_EXIT();
+}
+
+static void Host_ModeReply(Host_t *host)
+{
+    uint8_t payload[HOST_ACK_SIZE];
+    const uint32_t now_ms = Host_NowMs();
+    BSP_CRITICAL_ENTER();
+    HostStationLink_t *link = &host->control;
+    if (link->reply)
+    {
+        Host_PutU16(payload, link->seq);
+        payload[2] = HOST_MSG_STATION_MODE;
+        payload[3] = link->result;
+        Host_PutU32(payload + 4U, link->detail);
+        if (link->result == HOST_ACK_RESULT_OK)
+        {
+            host->last_cmd_ms = now_ms;
+            host->ever_cmd = 1U;
+        }
+        if (Host_PushResponse(host, HOST_MSG_ACK, payload, sizeof(payload)))
+            link->reply = 0U;
+    }
+    BSP_CRITICAL_EXIT();
+}
+
+void Host_Dispatch(Host_t *host)
+{
+    const HostLink_t *link = host->config.periph.link;
+    if (link && link->send) Host_Step(host, link->send, link->context);
+}
+
 void Host_Step(Host_t *host, HostSendFn_t send, void *link)
 {
     uint16_t length;
 
+    Host_ModeReply(host);
     Host_ProcessCommands(host);
 
     if (host->tx_tail != host->tx_head)

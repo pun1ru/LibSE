@@ -1,16 +1,16 @@
 #include "bsp_pwm.h"
 
-void BSP_PWM_Start(TIM_HandleTypeDef *htim, uint32_t channel)
+void BSP_PWM_Start(BSP_Timer_Handle_t *htim, uint32_t channel)
 {
     (void)HAL_TIM_PWM_Start(htim, channel);
 }
 
-void BSP_PWM_Stop(TIM_HandleTypeDef *htim, uint32_t channel)
+void BSP_PWM_Stop(BSP_Timer_Handle_t *htim, uint32_t channel)
 {
     (void)HAL_TIM_PWM_Stop(htim, channel);
 }
 
-void BSP_PWM_SetPulse(TIM_HandleTypeDef *htim, uint32_t channel, uint32_t pulse)
+void BSP_PWM_SetPulse(BSP_Timer_Handle_t *htim, uint32_t channel, uint32_t pulse)
 {
     uint64_t period;
     period = (uint64_t)__HAL_TIM_GET_AUTORELOAD(htim) + 1U;
@@ -21,7 +21,7 @@ void BSP_PWM_SetPulse(TIM_HandleTypeDef *htim, uint32_t channel, uint32_t pulse)
     __HAL_TIM_SET_COMPARE(htim, channel, pulse);
 }
 
-void BSP_PWM_SetDutyPermille(TIM_HandleTypeDef *htim, uint32_t channel,
+void BSP_PWM_SetDutyPermille(BSP_Timer_Handle_t *htim, uint32_t channel,
                              uint16_t duty_permille)
 {
     uint64_t pulse;
@@ -32,7 +32,7 @@ void BSP_PWM_SetDutyPermille(TIM_HandleTypeDef *htim, uint32_t channel,
     BSP_PWM_SetPulse(htim, channel, (uint32_t)pulse);
 }
 
-void BSP_PWM_SetFrequency(TIM_HandleTypeDef *htim, uint32_t timer_clock_hz,
+void BSP_PWM_SetFrequency(BSP_Timer_Handle_t *htim, uint32_t timer_clock_hz,
                           uint32_t frequency_hz)
 {
     if (frequency_hz == 0U) {

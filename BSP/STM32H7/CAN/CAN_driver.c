@@ -216,7 +216,7 @@ uint8_t CAN_GetInstanceCount(void)
     return can_registry_count;
 }
 
-static CanInstance_t *CAN_InstanceFor(FDCAN_HandleTypeDef *hcan)
+static CanInstance_t *CAN_InstanceFor(BSP_CAN_Handle_t *hcan)
 {
     if (hcan == NULL || can_registry == NULL) {
         return NULL;
@@ -230,7 +230,7 @@ static CanInstance_t *CAN_InstanceFor(FDCAN_HandleTypeDef *hcan)
     return NULL;
 }
 
-static QueueHandle_t CANTransmit_QueueFor(FDCAN_HandleTypeDef *hcan)
+static QueueHandle_t CANTransmit_QueueFor(BSP_CAN_Handle_t *hcan)
 {
     CanInstance_t *instance = CAN_InstanceFor(hcan);
     return (instance != NULL) ? instance->tx_queue : NULL;
@@ -307,12 +307,12 @@ static HAL_StatusTypeDef CAN_ActivateNotifications(CanInstance_t *instance)
     return HAL_FDCAN_ActivateNotification(instance->can, notification, 0U);
 }
 
-void CANReceiveEnable(FDCAN_HandleTypeDef *hcan)
+void CANReceiveEnable(BSP_CAN_Handle_t *hcan)
 {
     (void)CAN_ActivateNotifications(CAN_InstanceFor(hcan));
 }
 
-void CANInitialize(FDCAN_HandleTypeDef *hcan)
+void CANInitialize(BSP_CAN_Handle_t *hcan)
 {
     CanInstance_t *instance = CAN_InstanceFor(hcan);
     if (instance == NULL || instance->can == NULL) {
@@ -327,7 +327,7 @@ void CANInitialize(FDCAN_HandleTypeDef *hcan)
     CANReceiveEnable(instance->can);
 }
 
-void can_bsp_init(void)
+void BSP_CAN_Start(void)
 {
     if (can_registry == NULL) {
         return;
@@ -351,7 +351,7 @@ void can_bsp_init(void)
 
 static void CAN_MonitorRefresh(CanInstance_t *instance)
 {
-    FDCAN_HandleTypeDef *hcan = instance->can;
+    BSP_CAN_Handle_t *hcan = instance->can;
     CANTxMonitor *monitor = &instance->monitor;
     FDCAN_ProtocolStatusTypeDef protocol_status;
     FDCAN_ErrorCountersTypeDef error_counters;
@@ -414,7 +414,7 @@ static void CAN_MonitorRefresh(CanInstance_t *instance)
 
 static HAL_StatusTypeDef CAN_Recover(CanInstance_t *instance)
 {
-    FDCAN_HandleTypeDef *hcan = instance->can;
+    BSP_CAN_Handle_t *hcan = instance->can;
 
     /* Recovery re-runs HAL_FDCAN_Init(); keep automatic retransmission on,
      * otherwise CCCR.DAR is restored and LK feedback frames with smaller IDs
@@ -493,7 +493,7 @@ void CAN_MonitorPoll(void)
     }
 }
 
-uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint16_t id,
+uint8_t BSP_CAN_SendStandard(BSP_CAN_Handle_t *hfdcan, uint16_t id,
                          const uint8_t *data, uint32_t len)
 {
     CanInstance_t *instance = CAN_InstanceFor(hfdcan);
@@ -589,7 +589,7 @@ uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint16_t id,
     return 0U;
 }
 
-uint8_t fdcanx_send_data_ext(FDCAN_HandleTypeDef *hfdcan, uint32_t id,
+uint8_t BSP_CAN_SendExtended(BSP_CAN_Handle_t *hfdcan, uint32_t id,
                              const uint8_t *data, uint32_t len)
 {
     CanInstance_t *instance = CAN_InstanceFor(hfdcan);
@@ -671,7 +671,7 @@ BaseType_t CANTransmit_QueueInit(void)
 
 /* 在中断里读空硬件 FIFO，每帧直接分发给绑定的回调，不经队列和任务
  * 即使实例没登记也要读空，否则 FIFO 满了会一直触发中断 */
-static void CANReceive_FromIsr(FDCAN_HandleTypeDef *hcan, uint32_t fifo)
+static void CANReceive_FromIsr(BSP_CAN_Handle_t *hcan, uint32_t fifo)
 {
     CanInstance_t *instance = CAN_InstanceFor(hcan);
     FDCAN_RxHeaderTypeDef header;
@@ -719,7 +719,7 @@ static void CANReceive_FromIsr(FDCAN_HandleTypeDef *hcan, uint32_t fifo)
     }
 }
 
-void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hcan, uint32_t flags)
+void HAL_FDCAN_RxFifo0Callback(BSP_CAN_Handle_t *hcan, uint32_t flags)
 {
     CanInstance_t *instance = CAN_InstanceFor(hcan);
 
@@ -732,7 +732,7 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hcan, uint32_t flags)
     }
 }
 
-void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hcan, uint32_t flags)
+void HAL_FDCAN_RxFifo1Callback(BSP_CAN_Handle_t *hcan, uint32_t flags)
 {
     CanInstance_t *instance = CAN_InstanceFor(hcan);
 
@@ -745,7 +745,7 @@ void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hcan, uint32_t flags)
     }
 }
 
-void HAL_FDCAN_ErrorCallback(FDCAN_HandleTypeDef *hcan)
+void HAL_FDCAN_ErrorCallback(BSP_CAN_Handle_t *hcan)
 {
     CanInstance_t *instance = CAN_InstanceFor(hcan);
     if (instance != NULL) {
@@ -754,7 +754,7 @@ void HAL_FDCAN_ErrorCallback(FDCAN_HandleTypeDef *hcan)
     }
 }
 
-void HAL_FDCAN_ErrorStatusCallback(FDCAN_HandleTypeDef *hcan, uint32_t flags)
+void HAL_FDCAN_ErrorStatusCallback(BSP_CAN_Handle_t *hcan, uint32_t flags)
 {
     CanInstance_t *instance = CAN_InstanceFor(hcan);
     if (instance != NULL)
@@ -782,7 +782,7 @@ void HAL_FDCAN_ErrorStatusCallback(FDCAN_HandleTypeDef *hcan, uint32_t flags)
     }
 }
 
-BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
+BaseType_t CANTransmit_EnqueueLength(BSP_CAN_Handle_t *hcan,
                                      uint16_t std_id, const uint8_t *data,
                                      uint8_t len)
 {
@@ -823,7 +823,7 @@ BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
     return sent;
 }
 
-BaseType_t CANTransmit_EnqueueExtendedLength(FDCAN_HandleTypeDef *hcan,
+BaseType_t CANTransmit_EnqueueExtendedLength(BSP_CAN_Handle_t *hcan,
                                              uint32_t ext_id,
                                              const uint8_t *data,
                                              uint8_t len)
@@ -847,28 +847,28 @@ BaseType_t CANTransmit_EnqueueExtendedLength(FDCAN_HandleTypeDef *hcan,
 }
 
 BaseType_t CANTransmit_EnqueueExtended(
-    FDCAN_HandleTypeDef *hcan, uint32_t ext_id,
+    BSP_CAN_Handle_t *hcan, uint32_t ext_id,
     const uint8_t data[CAN_FRAME_DATA_MAX])
 {
     return CANTransmit_EnqueueExtendedLength(hcan, ext_id, data,
                                              CAN_FRAME_DATA_MAX);
 }
 
-BaseType_t CANTransmit_Enqueue(FDCAN_HandleTypeDef *hcan, uint16_t std_id,
+BaseType_t CANTransmit_Enqueue(BSP_CAN_Handle_t *hcan, uint16_t std_id,
                                const uint8_t data[CAN_FRAME_DATA_MAX])
 {
     return CANTransmit_EnqueueLength(hcan, std_id, data,
                                      CAN_FRAME_DATA_MAX);
 }
 
-void CANTransmit_U8(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
+void CANTransmit_U8(BSP_CAN_Handle_t *hcan, uint32_t std_id,
                     uint8_t data[])
 {
-    (void)fdcanx_send_data(hcan, (uint16_t)std_id, data,
+    (void)BSP_CAN_SendStandard(hcan, (uint16_t)std_id, data,
                            CAN_FRAME_DATA_MAX);
 }
 
-void CANTransmit_I16(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
+void CANTransmit_I16(BSP_CAN_Handle_t *hcan, uint32_t std_id,
                      int16_t output1, int16_t output2, int16_t output3,
                      int16_t output4)
 {
@@ -878,6 +878,6 @@ void CANTransmit_I16(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
         data[2U * i] = (uint8_t)((uint16_t)values[i] >> 8U);
         data[2U * i + 1U] = (uint8_t)values[i];
     }
-    (void)fdcanx_send_data(hcan, (uint16_t)std_id, data,
+    (void)BSP_CAN_SendStandard(hcan, (uint16_t)std_id, data,
                            CAN_FRAME_DATA_MAX);
 }

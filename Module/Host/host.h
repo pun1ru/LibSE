@@ -29,6 +29,7 @@
 #define HOST_MSG_ACK                0x04U
 #define HOST_MSG_JOINT_STATE        0x10U
 #define HOST_MSG_ARM_POSTURE        0x13U
+#define HOST_MSG_STATION_MODE       0x25U
 #define HOST_MSG_SET_HOST_TARGET    0x23U
 #define HOST_MSG_PARAM_READ         0x28U
 #define HOST_MSG_PARAM_VALUE        0x2AU
@@ -68,6 +69,7 @@
 #define HOST_PARAM_DH               0x0400U
 
 /* status_flags */
+#define HOST_FLAG_STATION_OWNER     0x0100U
 #define HOST_FLAG_RC_ONLINE         0x0001U
 #define HOST_FLAG_HOST_LINK_OK      0x0002U
 #define HOST_FLAG_CTRL_ALIGNING     0x0010U
@@ -85,7 +87,15 @@
 #define HOST_TX_QUEUE_SIZE          8U
 #define HOST_REPLY_CACHE_SIZE       8U
 
+typedef BSP_StatusTypeDef (*HostSendFn_t)(void *link, const uint8_t *data, uint16_t size);
+
 typedef struct {
+    void *context;
+    HostSendFn_t send;
+} HostLink_t;
+
+typedef struct {
+    const HostLink_t *link;
     UartInstance_t *uart;
 } HostPeriph_t;
 
@@ -132,6 +142,25 @@ typedef union {
 } HostTarget_t;
 
 typedef struct {
+    TickType_t heartbeat_tick;
+    TickType_t command_tick;
+    uint32_t peer_frames;
+    uint32_t epoch;
+    uint16_t seq;
+    uint8_t seen;
+    uint8_t alive;
+    uint8_t requested;
+    uint8_t eligible;
+    uint8_t pending;
+    uint8_t reply;
+    uint8_t result;
+    uint8_t detail;
+    uint8_t remote;
+    uint8_t owner;
+} HostStationLink_t;
+
+typedef struct {
+    HostStationLink_t control;
     HostConfig_t config;
     HostTargetType_t target_type;
     HostTarget_t target;
@@ -163,6 +192,15 @@ typedef struct {
 
 void Host_InitArm(Host_t *host, const HostConfig_t *config, Arm_t *arm);
 void Host_InitStation(Host_t *host, const HostConfig_t *config, Station_t *station);
+typedef struct {
+    Host_t *owner;
+    uint32_t epoch;
+    bool remote;
+} HostStationControl_t;
+
+void Host_StationSync(HostStationControl_t *control, Station_t *station,
+                      Host_t *uart, Host_t *ble, bool remote);
+void Host_Dispatch(Host_t *host);
 BaseType_t Host_BindUart(Host_t *host);
 void Host_Transmit(Host_t *host, UartInstance_t *uart);
 
@@ -174,7 +212,6 @@ void Host_Transmit(Host_t *host, UartInstance_t *uart);
  * send returns BSP_OK only when the whole frame was accepted. On any other value a response frame and
  * the posture frame stay queued and are retried next period; a periodic joint state frame is counted
  * in drop_count and skipped. */
-typedef BSP_StatusTypeDef (*HostSendFn_t)(void *link, const uint8_t *data, uint16_t size);
 void Host_OnReceive(Host_t *host, const uint8_t *data, uint16_t size);
 void Host_ResetRx(Host_t *host);
 void Host_Step(Host_t *host, HostSendFn_t send, void *link);

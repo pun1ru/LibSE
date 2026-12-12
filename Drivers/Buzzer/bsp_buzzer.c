@@ -7,10 +7,10 @@
 #include <math.h>
 #include <stddef.h>
 
-TIM_HandleTypeDef *Buzzer_Tim;
+BSP_Timer_Handle_t *Buzzer_Tim;
 uint32_t Buzzer_Channel;
 
-void Buzzer_Init(TIM_HandleTypeDef *BuzzerTim_, uint32_t Channel)
+void Buzzer_Init(BSP_Timer_Handle_t *BuzzerTim_, uint32_t Channel)
 {
     Buzzer_Tim = BuzzerTim_;
     Buzzer_Channel = Channel;
