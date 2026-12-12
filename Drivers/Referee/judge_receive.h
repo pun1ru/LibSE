@@ -994,7 +994,7 @@ extern ext_custom_client_data_t         ext_custom_client_data;     //0X0306
 
 
 //void RefereeConnection_Init(void);
-//void Referee_IDLECallback(UART_HandleTypeDef *huart);
+//void Referee_IDLECallback(BSP_UART_Handle_t *huart);
 void RefereeReceive(uint16_t judge_receive_counter,uint8_t* judge_receive_buffer);
 void Referee_Receive_Data_Processing(uint16_t SOF, uint16_t CmdID, uint8_t* judge_receive_buffer);
 

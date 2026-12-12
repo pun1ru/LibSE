@@ -67,7 +67,7 @@ static uint8_t uart_tx_dma[UART_MAX_INSTANCES][UART_TX_BUFFER_SIZE]
 static UartInstance_t *uart_registry[UART_MAX_INSTANCES];
 static uint8_t uart_registry_count;
 
-static UartInstance_t *UART_Find(UART_HandleTypeDef *huart)
+static UartInstance_t *UART_Find(BSP_UART_Handle_t *huart)
 {
     uint8_t i;
 
@@ -350,7 +350,7 @@ void UART_MonitorPoll(void)
 
 /* 先切换缓冲并重启 DMA，再解包：重启越早，两包之间漏字节的窗口越短
  * 两块缓冲交替，刚收完的那块在回调返回前不会被 DMA 再写 */
-void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size)
+void HAL_UARTEx_RxEventCallback(BSP_UART_Handle_t *huart, uint16_t size)
 {
     UartInstance_t *uart = UART_Find(huart);
     uint8_t *completed;
@@ -377,7 +377,7 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size)
     }
 }
 
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+void HAL_UART_RxCpltCallback(BSP_UART_Handle_t *huart)
 {
     UartInstance_t *uart = UART_Find(huart);
     uint8_t byte;
@@ -395,7 +395,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     }
 }
 
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+void HAL_UART_TxCpltCallback(BSP_UART_Handle_t *huart)
 {
     UartInstance_t *uart = UART_Find(huart);
 
@@ -408,7 +408,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 /* HAL 在 DMA 接收出错（溢出、帧错、噪声）时会中止传输并回到 READY，不会自己重新开始
  * 不重启的话这个口从此收不到数据，所以只要接收应该在跑、而 HAL 已经停了，就立刻重启
  * 发送侧的错误不影响接收，RxState 仍是 BUSY_RX，此时不动接收 */
-void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+void HAL_UART_ErrorCallback(BSP_UART_Handle_t *huart)
 {
     UartInstance_t *uart = UART_Find(huart);
 

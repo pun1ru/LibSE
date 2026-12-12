@@ -97,7 +97,7 @@ bool Motor_BindCan(Motor_t *motor, CanInstance_t *can)
     return CAN_BindRx(can, motor->feedback_id, Motor_OnCanRx, motor) == pdPASS;
 }
 
-void Motor_BaseInit(Motor_t *motor, FDCAN_HandleTypeDef *can,
+void Motor_BaseInit(Motor_t *motor, BSP_CAN_Handle_t *can,
                     uint16_t zero_point, bool inverse, float gear_ratio)
 {
     motor->can = can;

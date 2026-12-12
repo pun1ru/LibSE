@@ -41,7 +41,7 @@ typedef struct {
     DMMotorConfig_t motor_config;
 } DMMotor_t;
 
-void DMMotor_Init(DMMotor_t *motor, FDCAN_HandleTypeDef *can,
+void DMMotor_Init(DMMotor_t *motor, BSP_CAN_Handle_t *can,
                   const DMMotorConfig_t *config);
 void DMMotor_SendCommand(DMMotor_t *motor);
 void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8], uint32_t rec_id);
