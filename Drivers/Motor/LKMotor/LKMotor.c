@@ -217,7 +217,7 @@ static void LKMotor_FeedbackFromBase(Motor_t *base, const uint8_t *data,
     LKMotor_Feedback((LKMotor_t *)base, data, rec_id);
 }
 
-void LKMotor_Init(LKMotor_t *motor, FDCAN_HandleTypeDef *can,
+void LKMotor_Init(LKMotor_t *motor, BSP_CAN_Handle_t *can,
                   const LKMotorConfig_t *config)
 {
     const LKModelParam_t *param = &lkModelParams[config->model];

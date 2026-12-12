@@ -102,7 +102,7 @@ typedef struct
 } WS2812_BreatheState_t;
 
 static WS2812_BreatheState_t breathe_state;
-static SPI_HandleTypeDef *ws2812_spi;
+static BSP_SPI_Handle_t *ws2812_spi;
 
 /*---------------------------------------------------------------------------SPI 板载单灯（保持兼容）-----------------------------------------------------*/
 
@@ -132,7 +132,7 @@ void WS2812_SPI_Ctrl(uint8_t r, uint8_t g, uint8_t b)
     HAL_SPI_Transmit(ws2812_spi, txbuf, 24, 0xFFFF);
 }
 
-void WS2812_SPI_Init(SPI_HandleTypeDef *hspi)
+void WS2812_SPI_Init(BSP_SPI_Handle_t *hspi)
 {
     ws2812_spi = hspi;
 }

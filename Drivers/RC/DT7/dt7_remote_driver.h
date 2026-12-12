@@ -1,6 +1,7 @@
 #ifndef _DT7_REMOTE_DRIVER_H_
 #define _DT7_REMOTE_DRIVER_H_
 
+#include "../../../BSP/STM32H7/bsp_handles.h"
 #include "usart.h"
 #include "stdint.h"
 
@@ -153,7 +154,7 @@ typedef struct
 /**
 * \brief  DT7遥控器串口初始化
 */
-void DT7RemoteRecEnable(UART_HandleTypeDef* huart, uint8_t* uart_rec_buffer);
+void DT7RemoteRecEnable(BSP_UART_Handle_t* huart, uint8_t* uart_rec_buffer);
 
 /**
  * \brief 从串口缓冲中读取DT7遥控器原始数据

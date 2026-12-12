@@ -34,13 +34,13 @@ extern "C" {
 #define UART_RX_TASK_PRIORITY      (configMAX_PRIORITIES - 3)
 #define UART_RX_IDLE_SYMBOLS       10U  /* 无数据超过 N 个字符时间算一包结束 */
 
-/* 对应 H7 的 UART_HandleTypeDef：这里描述端口、引脚和波特率 */
+/* 对应 H7 的 BSP_UART_Handle_t：这里描述端口、引脚和波特率 */
 typedef struct {
     uart_port_t port;
     gpio_num_t tx_pin;
     gpio_num_t rx_pin;
     uint32_t baudrate;
-} UART_HandleTypeDef;
+} BSP_UART_Handle_t;
 
 typedef struct {
     volatile uint16_t last_rx_size;
@@ -81,7 +81,7 @@ struct UartInstance;
 typedef void (*UartTxCallback_t)(void *context, struct UartInstance *uart);
 
 typedef struct UartInstance {
-    UART_HandleTypeDef *huart;
+    BSP_UART_Handle_t *huart;
     uint8_t *rx_buffer[2];      /* 与 H7 保持一致；本实现只使用 rx_buffer[0] */
     uint8_t *tx_buffer;
     uint16_t rx_capacity;

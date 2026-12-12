@@ -1,6 +1,7 @@
 #ifndef _CAN_DRIVER_H_
 #define _CAN_DRIVER_H_
 
+#include "../bsp_handles.h"
 #include <stdint.h>
 
 #include "fdcan.h"
@@ -99,7 +100,7 @@ typedef struct {
 } CanRxExtendedBinding_t;
 
 typedef struct {
-    FDCAN_HandleTypeDef *can;
+    BSP_CAN_Handle_t *can;
     CANTxMonitor monitor;
     QueueHandle_t tx_queue;
     SemaphoreHandle_t tx_mutex;
@@ -111,7 +112,7 @@ typedef struct {
 } CanInstance_t;
 
 typedef struct {
-    FDCAN_HandleTypeDef *can;
+    BSP_CAN_Handle_t *can;
     uint32_t id;
     uint8_t extended;
     uint8_t data[CAN_FRAME_DATA_MAX];
@@ -134,35 +135,35 @@ void CAN_RegisterInstances(CanInstance_t *instances, uint8_t count);
 CanInstance_t *CAN_GetInstances(uint8_t *count);
 uint8_t CAN_GetInstanceCount(void);
 
-void can_bsp_init(void);
+void BSP_CAN_Start(void);
 void can_filter_init(void);
 void CAN_MonitorPoll(void);
-uint8_t fdcanx_send_data(FDCAN_HandleTypeDef *hfdcan, uint16_t id,
+uint8_t BSP_CAN_SendStandard(BSP_CAN_Handle_t *hfdcan, uint16_t id,
                          const uint8_t *data, uint32_t len);
-uint8_t fdcanx_send_data_ext(FDCAN_HandleTypeDef *hfdcan, uint32_t id,
+uint8_t BSP_CAN_SendExtended(BSP_CAN_Handle_t *hfdcan, uint32_t id,
                              const uint8_t *data, uint32_t len);
 
 BaseType_t CANTransmit_QueueInit(void);
-BaseType_t CANTransmit_Enqueue(FDCAN_HandleTypeDef *hcan, uint16_t std_id,
+BaseType_t CANTransmit_Enqueue(BSP_CAN_Handle_t *hcan, uint16_t std_id,
                                const uint8_t data[CAN_FRAME_DATA_MAX]);
-BaseType_t CANTransmit_EnqueueLength(FDCAN_HandleTypeDef *hcan,
+BaseType_t CANTransmit_EnqueueLength(BSP_CAN_Handle_t *hcan,
                                      uint16_t std_id, const uint8_t *data,
                                      uint8_t len);
-BaseType_t CANTransmit_EnqueueExtendedLength(FDCAN_HandleTypeDef *hcan,
+BaseType_t CANTransmit_EnqueueExtendedLength(BSP_CAN_Handle_t *hcan,
                                              uint32_t ext_id,
                                              const uint8_t *data,
                                              uint8_t len);
 BaseType_t CANTransmit_EnqueueExtended(
-    FDCAN_HandleTypeDef *hcan, uint32_t ext_id,
+    BSP_CAN_Handle_t *hcan, uint32_t ext_id,
     const uint8_t data[CAN_FRAME_DATA_MAX]);
-void CANTransmit_U8(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
+void CANTransmit_U8(BSP_CAN_Handle_t *hcan, uint32_t std_id,
                     uint8_t aData[]);
-void CANTransmit_I16(FDCAN_HandleTypeDef *hcan, uint32_t std_id,
+void CANTransmit_I16(BSP_CAN_Handle_t *hcan, uint32_t std_id,
                      int16_t output1, int16_t output2, int16_t output3,
                      int16_t output4);
 
 /* Compatibility entry points used by older task code. */
-void CANInitialize(FDCAN_HandleTypeDef *hcan);
-void CANReceiveEnable(FDCAN_HandleTypeDef *hcan);
+void CANInitialize(BSP_CAN_Handle_t *hcan);
+void CANReceiveEnable(BSP_CAN_Handle_t *hcan);
 
 #endif

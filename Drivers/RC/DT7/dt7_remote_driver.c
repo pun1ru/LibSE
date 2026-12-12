@@ -3,7 +3,7 @@
 
 #include "dt7_remote_driver.h"
 
-void DT7RemoteRecEnable(UART_HandleTypeDef* huart, uint8_t* uart_rec_buffer)
+void DT7RemoteRecEnable(BSP_UART_Handle_t* huart, uint8_t* uart_rec_buffer)
 {
 	HAL_UARTEx_ReceiveToIdle_DMA(huart, uart_rec_buffer, MAX_RECEIVE_BUFFER_LENGTH);	
 	__HAL_DMA_DISABLE_IT(huart->hdmarx, DMA_IT_HT); // 关闭DMA半满中断

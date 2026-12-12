@@ -1,8 +1,9 @@
+#include "../../BSP/STM32H7/bsp_handles.h"
 #include "bmi088_middleware.h"
 #include "spi.h"
 #include "gpio.h"
 #include "bsp_timer.h"
-extern SPI_HandleTypeDef hspi1;
+extern BSP_SPI_Handle_t hspi1;
 
 void BMI088_delay_ms(uint16_t ms)
 {

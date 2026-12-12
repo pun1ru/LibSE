@@ -74,7 +74,7 @@ typedef struct {
     uint32_t last_feedback_id;
 } LKMotor_t;
 
-void LKMotor_Init(LKMotor_t *motor, FDCAN_HandleTypeDef *can,
+void LKMotor_Init(LKMotor_t *motor, BSP_CAN_Handle_t *can,
                   const LKMotorConfig_t *config);
 void LKMotor_Feedback(LKMotor_t *motor, const uint8_t data[8], uint32_t rec_id);
 void LKMotor_SendCommand(LKMotor_t *motor);
