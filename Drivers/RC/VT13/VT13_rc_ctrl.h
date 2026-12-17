@@ -74,7 +74,7 @@ extern VT13_RC_ctrl_t VT13_rc_ctrl;
 extern const VT13_RC_ctrl_t *get_VT13_remote_control_point(void);
 
 
-void VT13_to_rc(uint8_t *VT13_buf, VT13_RC_ctrl_t *rc_ctrl);
+bool VT13_to_rc(uint8_t *VT13_buf, VT13_RC_ctrl_t *rc_ctrl);
 
 
 

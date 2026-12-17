@@ -1,5 +1,5 @@
 #include "VT13_rc_ctrl.h"
-#include "main.h"
+
 
 // remote control data
 //遥控器控制变量
@@ -22,12 +22,12 @@ const VT13_RC_ctrl_t *get_VT13_remote_control_point(void)
  * @retval         none
  */
 extern bool verify_crc16_check_sum(uint8_t *p_msg, uint16_t len);
-void VT13_to_rc(/*volatile const*/ uint8_t *VT13_buf, VT13_RC_ctrl_t *rc_ctrl)
+bool VT13_to_rc(/*volatile const*/ uint8_t *VT13_buf, VT13_RC_ctrl_t *rc_ctrl)
 {
     // 检查输入指针是否为空
     if (VT13_buf == NULL || rc_ctrl == NULL)
     {
-        return;
+        return false;
     }
 
     // 检查VT13_buf的前两个字节是否为特定值，并验证CRC16校验和
@@ -81,7 +81,16 @@ void VT13_to_rc(/*volatile const*/ uint8_t *VT13_buf, VT13_RC_ctrl_t *rc_ctrl)
 		rc_ctrl->rc.ch[2] -= RC_CH_VALUE_OFFSET;
 		rc_ctrl->rc.ch[3] -= RC_CH_VALUE_OFFSET;
 		rc_ctrl->rc.wheel -= RC_CH_VALUE_OFFSET;
-	}
-   
+        if (rc_ctrl->rc.mode_sw < 1U || rc_ctrl->rc.mode_sw > 3U ||
+            rc_ctrl->rc.wheel < -660 || rc_ctrl->rc.wheel > 660) {
+            return false;
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            if (rc_ctrl->rc.ch[i] < -660 || rc_ctrl->rc.ch[i] > 660) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
 }
-
