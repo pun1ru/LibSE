@@ -1,5 +1,30 @@
 #include "key.h"
 
+/* 模拟量进入外档和退回中档使用不同阈值，避免临界抖动。 */
+KeyPosition_t KeySwitch_Analog(float value, KeyPosition_t last, float enter, float leave)
+{
+    if (value >= enter || (last == KEY_POS_UP && value > leave)) return KEY_POS_UP;
+    if (value <= -enter || (last == KEY_POS_DOWN && value < -leave)) return KEY_POS_DOWN;
+    return KEY_POS_MID;
+}
+
+void KeySwitch_Update(SwitchState_t *sw, KeyPosition_t pos, bool reset,
+                      uint32_t now_ms, const KeyTiming_t *timing)
+{
+    reset = reset || pos == KEY_POS_NONE || sw->position == KEY_POS_NONE;
+    sw->previous = reset ? pos : sw->position;
+    sw->position = pos;
+    if (reset) {
+        Key_Reset(&sw->up, pos == KEY_POS_UP);
+        Key_Reset(&sw->mid, pos == KEY_POS_MID);
+        Key_Reset(&sw->down, pos == KEY_POS_DOWN);
+    } else {
+        Key_Update(&sw->up, pos == KEY_POS_UP, now_ms, timing);
+        Key_Update(&sw->mid, pos == KEY_POS_MID, now_ms, timing);
+        Key_Update(&sw->down, pos == KEY_POS_DOWN, now_ms, timing);
+    }
+}
+
 void Key_Reset(KeyState_t *key, bool down)
 {
     *key = (KeyState_t){.down = down, .inhibited = down};
