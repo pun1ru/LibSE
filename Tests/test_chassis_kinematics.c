@@ -18,9 +18,16 @@ int main(void)
     ChassisWheels_t wheels;
     const ChassisTwist_t forward = {1, 0, 0};
     Chassis_Inverse(&mecanum.base, &forward, &wheels);
+    assert(wheels.speed_mps[CHASSIS_FL] == 1 && wheels.speed_mps[CHASSIS_FR] == 1);
+    assert(wheels.speed_mps[CHASSIS_BR] == 1 && wheels.speed_mps[CHASSIS_BL] == 1);
+    Chassis_Inverse(&mecanum.base, &(ChassisTwist_t){0, 1, 0}, &wheels);
     assert(wheels.speed_mps[CHASSIS_FL] == -1 && wheels.speed_mps[CHASSIS_FR] == 1);
-    assert(wheels.speed_mps[CHASSIS_BR] == 1 && wheels.speed_mps[CHASSIS_BL] == -1);
+    assert(wheels.speed_mps[CHASSIS_BR] == -1 && wheels.speed_mps[CHASSIS_BL] == 1);
+    Chassis_Inverse(&mecanum.base, &(ChassisTwist_t){0, 0, 1}, &wheels);
+    assert(wheels.speed_mps[CHASSIS_FL] < 0 && wheels.speed_mps[CHASSIS_FR] > 0);
+    assert(wheels.speed_mps[CHASSIS_BR] > 0 && wheels.speed_mps[CHASSIS_BL] < 0);
     Chassis_Inverse(&omni.base, &forward, &wheels);
+    assert(fabsf(wheels.speed_mps[CHASSIS_FL] + sqrtf(0.5f)) < 1e-6f);
     assert(fabsf(wheels.speed_mps[CHASSIS_FR] - sqrtf(0.5f)) < 1e-6f);
     Chassis_Inverse(&swerve.base, &forward, &wheels);
     assert(wheels.speed_mps[CHASSIS_FL] == 1 && wheels.angle_rad[CHASSIS_FL] == 0);

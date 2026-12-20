@@ -1,4 +1,5 @@
 #include "krab.h"
+#include "bsp_timer.h"
 #include "krab_wheelctrl.h"
 #if CHASSIS_POWER_WHEELS != 4
 #error Krab requires a four-wheel allocator
@@ -53,7 +54,9 @@ static void Krab_UpdateWheelSpeed(Krab_t *k)
         Motor_t *m = &k->config.motor.wheel[i]->base;
         Motor_UpdateFeedbackStatus(m);
         /* 驱动发送时处理 inverse，反馈在此对齐到同一逻辑方向。 */
-        o->motor_rpm[i] = m->feedback.velocity_rpm * Motor_Direction(m);
+        const float direction = Motor_Direction(m);
+        o->motor_rpm[i] = m->feedback.velocity_rpm * direction;
+        o->wheel_angle_rad[i] = m->feedback.multi_angle_rad * direction / m->gear_ratio;
         if (m->feedback.status != MOTOR_ENABLED || !isfinite(o->motor_rpm[i])) o->online = false;
         o->wheels.speed_mps[i] = o->motor_rpm[i] * MOTOR_RPM_TO_RADS * k->config.param.wheel_radius_m / m->gear_ratio;
     }
@@ -76,6 +79,69 @@ void Krab_Estimate(Krab_t *krab)
     Krab_ForwardKinematics(krab);
 }
 
+static void Krab_SendJointCommand(Krab_t *krab)
+{
+    // 调试阶段只发送 MIT 零指令，不施加刚度、阻尼或前馈力矩。零物理量由 DM 驱动编码，不能直接发全零帧。
+    for (unsigned i = 0; i < KRAB_WHEEL_COUNT; ++i) {
+        Motor_t *motor = &krab->config.motor.joint[i]->base;
+        motor->motorcmd = (MotorCmd_t){
+            .control_mode = MODE_MIT,
+            .position = 0.0f, .velocity = 0.0f,
+            .kp = 0.0f, .kd = 0.0f, .torque = 0.0f,
+        };
+    }
+    for (unsigned i = 0; i < KRAB_WHEEL_COUNT; ++i) {
+        Motor_t *motor = &krab->config.motor.joint[i]->base;
+        motor->motorops.sendcommand(motor);
+    }
+}
+
+static void Krab_JointControl(Krab_t *k)
+{
+    // 上电、退出正常模式、故障时各发一次失能。故障后必须重新经过保护。
+    bool fault = false, ready = true;
+    for (unsigned i = 0; i < KRAB_WHEEL_COUNT; ++i) {
+        const Motor_t *m = &k->config.motor.joint[i]->base;
+        fault |= m->feedback.error_id != 0U;
+        ready &= m->feedback_angle_valid && m->feedback.status == MOTOR_ENABLED;
+    }
+    if (k->state != KRAB_NORMAL || k->joint_phase == JOINT_LOCKED ||
+        (k->joint_phase == JOINT_CLEARED && fault) ||
+        (k->joint_phase == JOINT_RUNNING && (!ready || fault)) ||
+        (k->joint_phase == JOINT_STARTING && (fault ||
+         (uint32_t)(BSP_Timer_GetTickMs() - k->joint_enable_ms) > MOTOR_FEEDBACK_TIMEOUT_MS))) {
+        if (k->joint_phase != JOINT_OFF && k->joint_phase != JOINT_LOCKED) {
+            for (unsigned i = 0; i < KRAB_WHEEL_COUNT; ++i) {
+                Motor_t *m = &k->config.motor.joint[i]->base;
+                m->motorops.disable(m);
+            }
+        }
+        k->joint_phase = k->input.state == KRAB_NORMAL ? JOINT_LOCKED : JOINT_OFF;
+        // 保护时保持失能，周期发送 MIT 零指令以获取反馈；故障锁定时不发送。
+        if (k->joint_phase == JOINT_OFF) Krab_SendJointCommand(k);
+        return;
+    }
+    if (k->joint_phase == JOINT_BOOT || k->joint_phase == JOINT_OFF) {
+        for (unsigned i = 0; i < KRAB_WHEEL_COUNT; ++i) {
+            Motor_t *m = &k->config.motor.joint[i]->base;
+            m->motorops.clearerror(m);
+        }
+        k->joint_phase = JOINT_CLEARED;
+        return;
+    }
+    if (k->joint_phase == JOINT_CLEARED) {
+        for (unsigned i = 0; i < KRAB_WHEEL_COUNT; ++i) {
+            Motor_t *m = &k->config.motor.joint[i]->base;
+            m->motorops.enable(m);
+        }
+        k->joint_enable_ms = BSP_Timer_GetTickMs();
+        k->joint_phase = JOINT_STARTING;
+        return;
+    }
+    if (ready) k->joint_phase = JOINT_RUNNING;
+    Krab_SendJointCommand(k);
+}
+
 void Krab_Run(Krab_t *krab)
 {
     if (!krab || !krab->initialized) return;
@@ -86,4 +152,5 @@ void Krab_Run(Krab_t *krab)
     /*--------------------------------------控制与通信--------------------------------------*/
     Krab_UpdateTarget(krab);
     Krab_WheelControl(krab);
+    Krab_JointControl(krab);
 }

@@ -56,6 +56,7 @@ typedef struct {
 typedef struct {
     bool online;
     float motor_rpm[KRAB_WHEEL_COUNT];
+    float wheel_angle_rad[KRAB_WHEEL_COUNT]; // 轮端多圈角，按安装方向修正
     ChassisWheels_t wheels;
     bool joint_online[KRAB_WHEEL_COUNT];
     float joint_angle_rad[KRAB_WHEEL_COUNT];
@@ -75,6 +76,8 @@ typedef struct {
     Mecanum_t drive;
     bool initialized;
     KrabState_t state;
+    enum { JOINT_BOOT, JOINT_OFF, JOINT_CLEARED, JOINT_STARTING, JOINT_RUNNING, JOINT_LOCKED } joint_phase;
+    uint32_t joint_enable_ms;
     KrabInput_t input;
     ChassisTwist_t chassis_input;
     KrabObserver_t observer;
