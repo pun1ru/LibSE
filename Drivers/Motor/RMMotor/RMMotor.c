@@ -10,6 +10,15 @@ static uint8_t RMMotor_Slot(uint8_t motor_id)
     return (uint8_t)((motor_id - 1U) % 4U);
 }
 
+bool RMMotor_IsC620Registered(const RMMotor_t *motor)
+{
+    if (!motor || !motor->group || motor->motor_config.motor_type != RM_C620) return false;
+    const uint8_t id = motor->motor_config.motor_id;
+    return id >= 1U && id <= 8U && motor->group->tx_id == (id <= 4U ? 0x200U : 0x1FFU) &&
+           motor->group->motors[RMMotor_Slot(id)] == motor && motor->base.motorops.getfeedback &&
+           motor->base.feedback_id == RM_C620_FEEDBACK_ID_BASE + id;
+}
+
 static int16_t RMMotor_Setpoint(const RMMotor_t *motor)
 {
     float value = motor->base.motorcmd.current;

@@ -60,6 +60,8 @@ struct RMMotor {
  * A CAN bus must have only one group for each TX ID. Feedback IDs can
  * also overlap between C610/C620 and GM6020.
  */
+/* 检查 C620 的组帧槽位、发送 ID 和反馈 ID 是否匹配。 */
+bool RMMotor_IsC620Registered(const RMMotor_t *motor);
 void RMMotorGroup_Init(RMMotorGroup_t *group, BSP_CAN_Handle_t *can,
                        uint16_t tx_id);
 void RMMotor_Init(RMMotor_t *motor, RMMotorGroup_t *group,
