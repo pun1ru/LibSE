@@ -267,7 +267,8 @@ static HAL_StatusTypeDef CAN_ConfigFilter(const CanInstance_t *instance)
                                    FDCAN_FILTER_TO_RXFIFO0 :
                                    FDCAN_FILTER_TO_RXFIFO1;
 
-    if (HAL_FDCAN_ConfigFilter(instance->can, &extended_filter) != HAL_OK)
+    if (instance->can->Init.ExtFiltersNbr != 0U &&
+        HAL_FDCAN_ConfigFilter(instance->can, &extended_filter) != HAL_OK)
     {
         return HAL_ERROR;
     }
@@ -428,6 +429,11 @@ static HAL_StatusTypeDef CAN_Recover(CanInstance_t *instance)
     }
     if (HAL_FDCAN_DeInit(hcan) != HAL_OK ||
         HAL_FDCAN_Init(hcan) != HAL_OK ||
+        /* HAL init overwrites DBTP. Restore the BRS sample point before Start. */
+        (hcan->Init.FrameFormat == FDCAN_FRAME_FD_BRS &&
+         (HAL_FDCAN_ConfigTxDelayCompensation(hcan,
+              hcan->Init.DataPrescaler * (1U + hcan->Init.DataTimeSeg1), 0U) != HAL_OK ||
+          HAL_FDCAN_EnableTxDelayCompensation(hcan) != HAL_OK)) ||
         CAN_ConfigFilter(instance) != HAL_OK ||
         HAL_FDCAN_Start(hcan) != HAL_OK)
     {
@@ -589,32 +595,68 @@ uint8_t BSP_CAN_SendStandard(BSP_CAN_Handle_t *hfdcan, uint16_t id,
     return 0U;
 }
 
-uint8_t BSP_CAN_SendExtended(BSP_CAN_Handle_t *hfdcan, uint32_t id,
-                             const uint8_t *data, uint32_t len)
+static uint32_t CAN_LengthToDLC(uint32_t len)
 {
+    switch (len) {
+    case 12U: return FDCAN_DLC_BYTES_12;
+    case 16U: return FDCAN_DLC_BYTES_16;
+    case 20U: return FDCAN_DLC_BYTES_20;
+    case 24U: return FDCAN_DLC_BYTES_24;
+    case 32U: return FDCAN_DLC_BYTES_32;
+    case 48U: return FDCAN_DLC_BYTES_48;
+    case CAN_FD_DATA_MAX: return FDCAN_DLC_BYTES_64;
+    default: return len <= CAN_FRAME_DATA_MAX ? len : UINT32_MAX;
+    }
+}
+
+/* H7 TxElmtSize counts 32-bit words, including two header words. */
+static uint8_t CAN_FDReady(const BSP_CAN_Handle_t *hcan, uint32_t len, uint8_t brs)
+{
+    if (hcan == NULL || brs > 1U || CAN_LengthToDLC(len) == UINT32_MAX) {
+        return 0U;
+    }
+    const uint32_t mode = hcan->Init.FrameFormat;
+    return (mode == FDCAN_FRAME_FD_BRS || (mode == FDCAN_FRAME_FD_NO_BRS && brs == 0U)) &&
+           hcan->Init.TxElmtSize >= 2U + (len + 3U) / 4U;
+}
+
+static uint8_t CAN_SendData(BSP_CAN_Handle_t *hfdcan, uint32_t id, uint32_t id_type,
+                            const uint8_t *data, uint32_t len, uint32_t format, uint8_t brs)
+{
+    if (hfdcan == NULL) {
+        return 1U;
+    }
     CanInstance_t *instance = CAN_InstanceFor(hfdcan);
     HAL_StatusTypeDef send_status;
-
-    if (instance != NULL && (id > CAN_EXTENDED_ID_MAX ||
-                             len > CAN_FRAME_DATA_MAX ||
-                             (len != 0U && data == NULL))) {
-        instance->monitor.tx_fail++;
-        instance->monitor.last_fail_id = (uint16_t)id;
+    const uint32_t dlc = CAN_LengthToDLC(len);
+    const uint32_t max_id = id_type == FDCAN_STANDARD_ID ? CAN_STANDARD_ID_MAX : CAN_EXTENDED_ID_MAX;
+    if (id > max_id || (len != 0U && data == NULL) ||
+        (format == FDCAN_CLASSIC_CAN && len > CAN_FRAME_DATA_MAX) ||
+        (format == FDCAN_FD_CAN && (id_type != FDCAN_STANDARD_ID || !CAN_FDReady(hfdcan, len, brs)))) {
+        if (instance != NULL) {
+            instance->monitor.tx_fail++;
+            instance->monitor.last_fail_id = (uint16_t)id;
+        }
         return 1U;
     }
-    if (hfdcan == NULL || id > CAN_EXTENDED_ID_MAX ||
-        len > CAN_FRAME_DATA_MAX || (len != 0U && data == NULL)) {
-        return 1U;
-    }
 
+    /* The HAL reads whole words even for a partial final word. */
+    uint8_t partial[CAN_FRAME_DATA_MAX] = {0};
+    uint8_t *payload = (uint8_t *)(uintptr_t)data;
+    if ((len & 3U) != 0U || len == 0U) {
+        if (len != 0U) {
+            memcpy(partial, data, len);
+        }
+        payload = partial;
+    }
     FDCAN_TxHeaderTypeDef header = {0};
     header.Identifier = id;
-    header.IdType = FDCAN_EXTENDED_ID;
+    header.IdType = id_type;
     header.TxFrameType = FDCAN_DATA_FRAME;
-    header.DataLength = len;
+    header.DataLength = dlc;
     header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-    header.BitRateSwitch = FDCAN_BRS_OFF;
-    header.FDFormat = FDCAN_CLASSIC_CAN;
+    header.BitRateSwitch = brs != 0U ? FDCAN_BRS_ON : FDCAN_BRS_OFF;
+    header.FDFormat = format;
     header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
 
     if (instance != NULL && instance->tx_mutex != NULL)
@@ -627,7 +669,7 @@ uint8_t BSP_CAN_SendExtended(BSP_CAN_Handle_t *hfdcan, uint32_t id,
         }
     }
     send_status = HAL_FDCAN_AddMessageToTxFifoQ(
-        hfdcan, &header, (uint8_t *)(uintptr_t)data);
+        hfdcan, &header, payload);
     if (instance != NULL && instance->tx_mutex != NULL)
     {
         xSemaphoreGive(instance->tx_mutex);
@@ -643,6 +685,53 @@ uint8_t BSP_CAN_SendExtended(BSP_CAN_Handle_t *hfdcan, uint32_t id,
         instance->monitor.tx_ok++;
     }
     return 0U;
+}
+
+uint8_t BSP_CAN_SendExtended(BSP_CAN_Handle_t *hfdcan, uint32_t id,
+                             const uint8_t *data, uint32_t len)
+{
+    return CAN_SendData(hfdcan, id, FDCAN_EXTENDED_ID, data, len, FDCAN_CLASSIC_CAN, 0U);
+}
+
+uint8_t BSP_CAN_SendFDStandard(BSP_CAN_Handle_t *hfdcan, uint16_t id,
+                               const uint8_t *data, uint32_t len, uint8_t brs)
+{
+    return CAN_SendData(hfdcan, id, FDCAN_STANDARD_ID, data, len, FDCAN_FD_CAN, brs);
+}
+
+uint8_t BSP_CAN_SendFrame(const CanTxFrame_t *frame)
+{
+    if (frame == NULL || frame->can == NULL || frame->extended > 1U || frame->fd > 1U ||
+        (frame->fd && frame->extended) || (!frame->fd && frame->brs) ||
+        (!frame->extended && frame->id > CAN_STANDARD_ID_MAX)) {
+        return 1U;
+    }
+    if (frame->fd) {
+        return BSP_CAN_SendFDStandard(frame->can, (uint16_t)frame->id, frame->data,
+                                      frame->length, frame->brs);
+    }
+    if (frame->extended) {
+        return BSP_CAN_SendExtended(frame->can, frame->id, frame->data, frame->length);
+    }
+    return BSP_CAN_SendStandard(frame->can, (uint16_t)frame->id, frame->data, frame->length);
+}
+
+BaseType_t CANTransmit_EnqueueFD(BSP_CAN_Handle_t *hcan, uint16_t std_id,
+                                const uint8_t *data, uint32_t len, uint8_t brs)
+{
+    if (std_id > CAN_STANDARD_ID_MAX || (len != 0U && data == NULL) ||
+        !CAN_FDReady(hcan, len, brs)) {
+        return pdFAIL;
+    }
+    QueueHandle_t queue = CANTransmit_QueueFor(hcan);
+    if (queue == NULL) {
+        return pdFAIL;
+    }
+    CanTxFrame_t frame = {.can = hcan, .id = std_id, .fd = 1U, .brs = brs, .length = (uint8_t)len};
+    if (len != 0U) {
+        memcpy(frame.data, data, len);
+    }
+    return xQueueSend(queue, &frame, 0U);
 }
 
 BaseType_t CANTransmit_QueueInit(void)
@@ -688,20 +777,30 @@ static void CANReceive_FromIsr(BSP_CAN_Handle_t *hcan, uint32_t fifo)
             break;
         }
 
-        if (instance == NULL ||
-            header.RxFrameType != FDCAN_DATA_FRAME ||
-            header.FDFormat != FDCAN_CLASSIC_CAN ||
-            header.DataLength > FDCAN_DLC_BYTES_8) {
+        if (instance == NULL || header.RxFrameType != FDCAN_DATA_FRAME ||
+            header.DataLength > FDCAN_DLC_BYTES_64) {
             continue;
         }
+        /* H7 HAL returns the DLC code, not the payload length. */
+        static const uint8_t bytes[16] = {
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64
+        };
+        const uint8_t length = bytes[header.DataLength];
+        if (header.FDFormat == FDCAN_CLASSIC_CAN) {
+            if (length > CAN_FRAME_DATA_MAX) continue;
+        } else {
+            const uint32_t size = fifo == FDCAN_RX_FIFO1 ? hcan->Init.RxFifo1ElmtSize
+                                                         : hcan->Init.RxFifo0ElmtSize;
+            if (hcan->Init.FrameFormat == FDCAN_FRAME_CLASSIC ||
+                size < 2U + (length + 3U) / 4U) continue;
+        }
 
-        /* DLC 0 ~ 8 的编码值就等于字节数 */
         if (header.IdType == FDCAN_STANDARD_ID) {
             CAN_DispatchRx(instance, (uint16_t)header.Identifier, rx_data,
-                           (uint8_t)header.DataLength);
+                           length);
         } else if (header.IdType == FDCAN_EXTENDED_ID) {
             CAN_DispatchRxExtended(instance, header.Identifier, rx_data,
-                                   (uint8_t)header.DataLength);
+                                   length);
         }
 #if CAN_DEBUG_TRACE
         {

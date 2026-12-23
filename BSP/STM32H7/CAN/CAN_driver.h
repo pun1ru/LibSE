@@ -28,6 +28,7 @@ uint32_t CanDebug_RxCount(uint16_t id);
 #define CAN_STANDARD_ID_MAX 0x7FFU
 #define CAN_EXTENDED_ID_MAX 0x1FFFFFFFU
 #define CAN_FRAME_DATA_MAX 8U
+#define CAN_FD_DATA_MAX 64U
 #define CAN_RECOVER_REASON_BUS_OFF     1U
 #define CAN_RECOVER_REASON_TX_STUCK    2U
 #define CAN_RECOVER_REASON_NOT_RUNNING 3U
@@ -115,8 +116,10 @@ typedef struct {
     BSP_CAN_Handle_t *can;
     uint32_t id;
     uint8_t extended;
-    uint8_t data[CAN_FRAME_DATA_MAX];
+    uint8_t fd;  /* FD is standard-ID only. */
+    uint8_t brs;
     uint8_t length;
+    uint8_t data[CAN_FD_DATA_MAX];
 } CanTxFrame_t;
 
 /* 登记接收绑定，表满返回 pdFAIL；应在 CAN 启动之前调用，中断只读不写，不需要加锁 */
@@ -138,12 +141,21 @@ uint8_t CAN_GetInstanceCount(void);
 void BSP_CAN_Start(void);
 void can_filter_init(void);
 void CAN_MonitorPoll(void);
+/* Task-context direct TX. Return 0 when accepted by the hardware FIFO, 1 on error.
+ * FD requires an FD-capable FrameFormat and sufficient TxElmtSize. brs: 0 off, 1 on.
+ * Exact payload lengths only: 0..8, 12, 16, 20, 24, 32, 48, 64. No wire padding. */
+uint8_t BSP_CAN_SendFDStandard(BSP_CAN_Handle_t *hfdcan, uint16_t id,
+                               const uint8_t *data, uint32_t len, uint8_t brs);
+uint8_t BSP_CAN_SendFrame(const CanTxFrame_t *frame);
 uint8_t BSP_CAN_SendStandard(BSP_CAN_Handle_t *hfdcan, uint16_t id,
                          const uint8_t *data, uint32_t len);
 uint8_t BSP_CAN_SendExtended(BSP_CAN_Handle_t *hfdcan, uint32_t id,
                              const uint8_t *data, uint32_t len);
 
 BaseType_t CANTransmit_QueueInit(void);
+/* Nonblocking task-context copy. pdPASS means queued, not transmitted. */
+BaseType_t CANTransmit_EnqueueFD(BSP_CAN_Handle_t *hcan, uint16_t std_id,
+                                const uint8_t *data, uint32_t len, uint8_t brs);
 BaseType_t CANTransmit_Enqueue(BSP_CAN_Handle_t *hcan, uint16_t std_id,
                                const uint8_t data[CAN_FRAME_DATA_MAX]);
 BaseType_t CANTransmit_EnqueueLength(BSP_CAN_Handle_t *hcan,
