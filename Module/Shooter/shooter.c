@@ -37,6 +37,7 @@ void Shooter_Init(Shooter_t *shooter, const ShooterConfig_t *config)
 /*--------------------------------------输入层--------------------------------------*/
 void Shooter_Input(Shooter_t *shooter, const ShooterCmd_t *cmd)
 {
+    shooter->stir_request = cmd->state == SHOOTER_ENABLED && cmd->stir_request;
     if (cmd->state != shooter->state)
     {
         shooter->state = cmd->state;

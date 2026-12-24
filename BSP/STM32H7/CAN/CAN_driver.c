@@ -758,6 +758,50 @@ BaseType_t CANTransmit_QueueInit(void)
     return pdPASS;
 }
 
+#if defined(FDCAN3)
+/* Temporary CAN3 trace: publish sequence last. No printing or float math in ISR. */
+typedef struct {
+    uint32_t seq, id, dlc, extended, remote, fd;
+    uint8_t data[8];  /* First eight bytes; zero padded. */
+    uint8_t dm_candidate, motor_id, status, mos_temp, rotor_temp;
+    uint16_t pos_raw, vel_raw, torque_raw;
+} Can3TraceFrame;
+volatile struct {
+    uint32_t count, id18_count, stir_count, latest;
+    Can3TraceFrame frames[16];
+} can3Trace;
+
+static void TraceCan3(const FDCAN_RxHeaderTypeDef *h, const uint8_t *d)
+{
+    const uint32_t n = can3Trace.count;
+    Can3TraceFrame f = {0};
+    f.id = h->Identifier;
+    f.dlc = h->DataLength;
+    f.extended = h->IdType == FDCAN_EXTENDED_ID;
+    f.remote = h->RxFrameType != FDCAN_DATA_FRAME;
+    f.fd = h->FDFormat != FDCAN_CLASSIC_CAN;
+    if (!f.remote) {
+        for (unsigned i = 0; i < 8 && i < f.dlc; ++i) f.data[i] = d[i];
+    }
+    if (!f.extended && f.id == 0x18U) ++can3Trace.id18_count;
+    if (!f.extended && !f.remote && !f.fd && f.dlc == 8U) {
+        f.dm_candidate = 1;
+        f.motor_id = d[0] & 15U;
+        f.status = d[0] >> 4;
+        f.pos_raw = (d[1] << 8) | d[2];
+        f.vel_raw = (d[3] << 4) | (d[4] >> 4);
+        f.torque_raw = ((d[4] & 15U) << 8) | d[5];
+        f.mos_temp = d[6];
+        f.rotor_temp = d[7];
+        if (f.id == 0x18U && f.motor_id == 8U) ++can3Trace.stir_count;
+    }
+    can3Trace.frames[n & 15U] = f;
+    can3Trace.frames[n & 15U].seq = n + 1U;
+    can3Trace.latest = n & 15U;
+    can3Trace.count = n + 1U;
+}
+#endif
+
 /* 在中断里读空硬件 FIFO，每帧直接分发给绑定的回调，不经队列和任务
  * 即使实例没登记也要读空，否则 FIFO 满了会一直触发中断 */
 static void CANReceive_FromIsr(BSP_CAN_Handle_t *hcan, uint32_t fifo)
@@ -777,6 +821,9 @@ static void CANReceive_FromIsr(BSP_CAN_Handle_t *hcan, uint32_t fifo)
             break;
         }
 
+#if defined(FDCAN3)
+        if (hcan->Instance == FDCAN3) TraceCan3(&header, rx_data);
+#endif
         if (instance == NULL || header.RxFrameType != FDCAN_DATA_FRAME ||
             header.DataLength > FDCAN_DLC_BYTES_64) {
             continue;
@@ -956,6 +1003,11 @@ BaseType_t CANTransmit_EnqueueExtended(
 BaseType_t CANTransmit_Enqueue(BSP_CAN_Handle_t *hcan, uint16_t std_id,
                                const uint8_t data[CAN_FRAME_DATA_MAX])
 {
+#if defined(FDCAN3)
+    if (hcan != NULL && hcan->Instance == FDCAN3 && hcan->Init.FrameFormat == FDCAN_FRAME_FD_BRS) {
+        return CANTransmit_EnqueueFD(hcan, std_id, data, 8U, 1U);
+    }
+#endif
     return CANTransmit_EnqueueLength(hcan, std_id, data,
                                      CAN_FRAME_DATA_MAX);
 }

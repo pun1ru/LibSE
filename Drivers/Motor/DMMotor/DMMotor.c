@@ -27,12 +27,26 @@ static void DMMotor_SendFrame(DMMotor_t *motor, uint16_t id, const uint8_t data[
     (void)CANTransmit_Enqueue(motor->base.can, id, data);
 }
 
+/* 使能、失能、清错等特殊帧也属于当前模式的控制帧，必须使用与控制帧相同的 ID。
+ * 位置速度模式为 CAN_ID + 0x100，速度模式为 CAN_ID + 0x200，MIT 扭矩模式使用基础 ID。 */
+static uint16_t DMMotor_ControlId(const DMMotor_t *motor)
+{
+    switch (motor->base.motorcmd.control_mode) {
+    case MODE_POSITION:
+        return (uint16_t)(motor->motor_config.motor_id + 0x100U);
+    case MODE_VELOCITY:
+        return (uint16_t)(motor->motor_config.motor_id + 0x200U);
+    default:
+        return motor->motor_config.motor_id;
+    }
+}
+
 static void DMMotor_SendEnable(Motor_t *base)
 {
     DMMotor_t *motor = (DMMotor_t *)base;
     uint8_t data[8] = {0xFFU, 0xFFU, 0xFFU, 0xFFU,
                        0xFFU, 0xFFU, 0xFFU, 0xFCU};
-    DMMotor_SendFrame(motor, motor->motor_config.motor_id, data);
+    DMMotor_SendFrame(motor, DMMotor_ControlId(motor), data);
 }
 
 static void DMMotor_SendDisable(Motor_t *base)
@@ -40,7 +54,7 @@ static void DMMotor_SendDisable(Motor_t *base)
     DMMotor_t *motor = (DMMotor_t *)base;
     uint8_t data[8] = {0xFFU, 0xFFU, 0xFFU, 0xFFU,
                        0xFFU, 0xFFU, 0xFFU, 0xFDU};
-    DMMotor_SendFrame(motor, motor->motor_config.motor_id, data);
+    DMMotor_SendFrame(motor, DMMotor_ControlId(motor), data);
 }
 
 static void DMMotor_SendClearError(Motor_t *base)
@@ -48,7 +62,7 @@ static void DMMotor_SendClearError(Motor_t *base)
     DMMotor_t *motor = (DMMotor_t *)base;
     uint8_t data[8] = {0xFFU, 0xFFU, 0xFFU, 0xFFU,
                        0xFFU, 0xFFU, 0xFFU, 0xFBU};
-    DMMotor_SendFrame(motor, motor->motor_config.motor_id, data);
+    DMMotor_SendFrame(motor, DMMotor_ControlId(motor), data);
 }
 
 static void DMMotor_SendFromBase(Motor_t *base)
@@ -81,7 +95,16 @@ void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8],uint32_t rec_id)
                                         limits->p_max, 16U) -
                          DMMotor_Decode(motor->base.zero_point, limits->p_min,
                                         limits->p_max, 16U);
-    Motor_UpdateFeedbackAngle(&motor->base, position_rad);
+    if (motor->motor_config.direct_multi_turn)
+    {
+        feedback->multi_angle_rad = DMMotor_Decode(position_raw, limits->p_min, limits->p_max, 16U);
+        feedback->multi_angle_deg = feedback->multi_angle_rad * MOTOR_RAD_TO_DEG;
+        motor->base.feedback_angle_valid = 1U;
+    }
+    else
+    {
+        Motor_UpdateFeedbackAngle(&motor->base, position_rad);
+    }
     feedback->omega_rads = DMMotor_Decode(velocity_raw, limits->v_min,
                                           limits->v_max, 12U);
     feedback->velocity_rpm = feedback->omega_rads * MOTOR_RADS_TO_RPM;
