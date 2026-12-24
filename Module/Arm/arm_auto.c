@@ -7,9 +7,9 @@
 #include "arm_jointctrl.h"
 
 /*--------------------------------------ARM_AUTO3：五维 DLS 绕杆圆周--------------------------------------*/
-/* 任务：TCP 位置（3 维）+ 杆轴方向 a = -TCP_Z 保持 a_d（2 维），绕杆轴的姿态角不跟踪。
+/* 任务：TCP 位置（3 维）+ 入口 TCP_Z 随圆周旋转的方向（2 维）。
  * J5 = [Jv_tcp; L*e1ᵀ Jw; L*e2ᵀ Jw]，dq = W⁻¹J5ᵀ(J5 W⁻¹ J5ᵀ + λ²I)⁻¹ e5。
- * 圆周角 phi 由 CH1 积分，位置目标 = 圆心 + Rot(a_d, phi)(p0 - 圆心)。
+ * 圆周角 phi 由 CH1 积分，位置目标 = 圆心 + Rot(axis, phi)(p0 - 圆心)。
  * 线性化点取上一周期的关节目标（与数值 IK 一致）。 */
 #define ARM_AUTO3_DEG_TO_RAD    0.017453292519943295f
 #define ARM_AUTO3_RAD_TO_DEG    57.29577951308232f
@@ -99,95 +99,78 @@ static void Auto3_Rotate(const float a[3], float phi, const float v[3], float ou
     }
 }
 
-/* 进入 AUTO2 / AUTO3：对齐观测，锁存转轴 / p0_rel（见本节顶部设计说明） */
-/* which = 2：AUTO2（core_y 转轴，O(r) 含 center_z_m 偏移，CH1 单方向）；
- * 3：AUTO3（core_z_lock 转轴，O(r) 无 z 偏移，CH1 双方向）。
- * p0_rel 在本状态各自入口锁存一次（= 入口实际 TCP 位置 - O(r_entry)），之后只旋转这个固定向量，
- * 圆心 O(r) 随 r 的在线估计逐周期重新计算，两者结合保证状态切换时目标位置连续、不跳变。 */
+/* 入口锁存圆心和初始半径向量。初始化失败时保持对齐的关节目标。 */
 static void Arm_InitAuto23(Arm_t *arm, uint8_t which)
 {
     ArmAutoCore_t *core = &arm->auto_core;
-    const ArmAuto1Param_t *p1 = &arm->config.param.auto1;
     ArmAuto3_t *st = which == 2U ? &arm->auto2 : &arm->auto3;
     const float (*t)[4] = (const float (*)[4])arm->observer.tcp_to_base;
-    const float k0 = p1->origin_offset_m + arm->config.param.auto2.center_x_m;   /* 原点偏移 + O 点在核心系 x（负值） */
-    const float *cx = which == 2U ? core->core_x : core->core_x1;   /* AUTO3 用转过后的 x1 */
-    const float *cz = which == 2U ? core->z_lock : core->z1;
-    float o_r[3];
+    float x1[3];
 
     Arm_AlignJointTarget(arm);
     arm->host.ctrl_align_pending = 0U;
-
+    st->align_pending = 0U;
+    st->valid = 0U;
     if (which == 2U)
     {
-        /* 首次进入 AUTO2：用 AUTO1 最终 theta 锁存 core_z，并据此算出 core_y，供 AUTO3 续用 */
-        Auto3_Rotate(core->core_x, core->theta_rad, core->z0, core->z_lock);
-        Auto3_Cross(core->z_lock, core->core_x, core->core_y);
-        for (unsigned int i = 0U; i < 3U; ++i)
-        {
-            st->axis[i] = -core->core_y[i];    /* AUTO2 转轴取 -core_y（方向与原先相反） */
-        }
+        const ArmAuto2Param_t *p = &arm->config.param.auto2;
+        core->frame_valid = 0U;
+        if (!core->ready || !core->fit.valid) return;
+
+        /* 保留拟合 Z；-Y = X_tcp × Z，X = Z × (-Y)。 */
+        for (unsigned i = 0; i < 3; ++i) core->z_lock[i] = core->fit.z_est[i];
+        Auto3_Cross(core->core_x, core->z_lock, st->axis);
+        if (!(Auto3_Norm(st->axis) > 1e-3f) || !Auto1Fit_Unit(st->axis)) return;
+        Auto3_Cross(core->z_lock, st->axis, core->x_lock);
+        for (unsigned i = 0; i < 3; ++i)
+            st->p0_rel[i] = -p->center_x_m * core->x_lock[i] - p->center_z_m * core->z_lock[i];
     }
     else
     {
-        /* 科技核心与 TCP 刚连：AUTO2 绕 axis2 转了 phi2，core_x、core_z 随之转到 x1、z1（core_y 即转轴，不变）。
-         * 每次都从 AUTO1 锁存值重新算，重复进入不累积旋转；AUTO3 圆心沿 -x1，转轴 = z1 */
-        const float phi2 = core->phi2_rad;      /* 离开 AUTO2 时锁存的最终 phi */
-
-        Auto3_Rotate(arm->auto2.axis, phi2, core->core_x, core->core_x1);
-        Auto3_Rotate(arm->auto2.axis, phi2, core->z_lock, core->z1);
-        for (unsigned int i = 0U; i < 3U; ++i)
-        {
-            st->axis[i] = core->z1[i];
-        }
+        const float radius = arm->config.param.auto3.radius_m;
+        if (!core->frame_valid || !(radius > 0.0f)) return;
+        /* 每次均从 AUTO2 入口基重新旋转，重复进入不会叠加 phi2。 */
+        Auto3_Rotate(arm->auto2.axis, core->phi2_rad, core->x_lock, x1);
+        Auto3_Rotate(arm->auto2.axis, core->phi2_rad, core->z_lock, st->axis);
+        for (unsigned i = 0; i < 3; ++i) st->p0_rel[i] = radius * x1[i];
     }
-    for (unsigned int i = 0U; i < 3U; ++i)
+    const float r = Auto3_Norm(st->p0_rel);
+    if (!isfinite(r) || r < 1e-6f) return;
+    for (unsigned i = 0; i < 3; ++i)
     {
-        st->base_pos_m[i] = t[i][3];            /* 科技核心随 TCP 一起动：基准点取进入本状态时的 TCP 位置 */
-        o_r[i] = st->base_pos_m[i] + (k0 - core->r_m) * cx[i] +
-                (which == 2U ? arm->config.param.auto2.center_z_m * cz[i] : 0.0f);
-        st->p0_rel[i] = t[i][3] - o_r[i];       /* 入口实际 TCP 位置相对 O(r_entry) 的固定向量，之后不再变 */
-    }
-    for (unsigned int i = 0U; i < 3U; ++i)
-    {
-        for (unsigned int j = 0U; j < 3U; ++j)
+        st->center_m[i] = t[i][3] - st->p0_rel[i];
+        if (!isfinite(st->center_m[i])) return;
+        for (unsigned j = 0; j < 3; ++j)
         {
-            st->r0[i][j] = t[i][j];     /* 入口 TCP 姿态（列 = 入口 TCP_X/Y/Z，世界系），姿态任务每周期据此旋转 */
+            if (!isfinite(t[i][j])) return;
+            st->r0[i][j] = t[i][j];
         }
     }
     st->phi_rad = 0.0f;
     st->pos_err_m = 0.0f;
     st->rot_err_rad = 0.0f;
     st->valid = 1U;
-    st->align_pending = 0U;
+    if (which == 2U) core->frame_valid = 1U;
 }
 
-/* 注：旧版本这里曾按 which==2/3 分两支算姿态误差 k，但紧接着的无条件代码块会用 z_d 对齐重新覆盖 k，
- * 旧分支从未真正生效——AUTO2、AUTO3 实际跑的姿态任务一直是同一套（入口 TCP_Z 绕 axis 转到 z_d，2 维对齐，
- * 绕 axis 自转自由）。这里直接按这套统一逻辑实现，不再保留那个死分支。 */
 static void Arm_UpdateAuto23Target(Arm_t *arm, uint8_t which)
 {
     ArmAuto3_t *st = which == 2U ? &arm->auto2 : &arm->auto3;
-    ArmAutoCore_t *core = &arm->auto_core;
-    const ArmAuto1Param_t *p1 = &arm->config.param.auto1;
     const float rate_dps = which == 2U ? arm->config.param.auto2.rate_dps : arm->config.param.auto3.rate_dps;
     const float max_pos_err_m = which == 2U ? arm->config.param.auto2.max_pos_err_m
                                             : arm->config.param.auto3.max_pos_err_m;
     const IkNumericParam_t *ikp = &arm->config.param.ik.numeric;
     const uint8_t n = arm->config.param.joint_count;
     const float cycle_s = arm->config.param.traj.cycle_s;
-    const float k0 = p1->origin_offset_m + arm->config.param.auto2.center_x_m;   /* 原点偏移 + O 点在核心系 x（负值） */
-    const float *cx = which == 2U ? core->core_x : core->core_x1;   /* AUTO3 用转过后的 x1 */
-    const float *cz = which == 2U ? core->z_lock : core->z1;
     float q[KIN_MAX_JOINTS];
     float frames[KIN_MAX_JOINTS][4][4];
     float jac[6][KIN_MAX_JOINTS];
     float row[5][KIN_MAX_JOINTS];
     float w_inv[KIN_MAX_JOINTS];
     float dq[KIN_MAX_JOINTS];
-    float r_off[3], p_tcp[3], k[3], e_p[3], p_d[3], rel[3], o_r[3];
+    float r_off[3], p_tcp[3], k[3], e_p[3], p_d[3], rel[3];
     float err[5], y[5], gram[5][5];
-    float dphi, pos_norm, rot_norm, scale, r_obs_diff;
+    float dphi, pos_norm, rot_norm, scale;
     const float (*end)[4];
     const float (*et)[4] = (const float (*)[4])arm->config.param.end_to_tcp;
 
@@ -228,21 +211,12 @@ static void Arm_UpdateAuto23Target(Arm_t *arm, uint8_t which)
         p_tcp[i] = end[i][3] + r_off[i];
     }
 
-    /* 圆心 O(r) 随 r 的在线估计逐周期重算；目标位置 = O(r) + Rot(axis, phi) * p0_rel（入口锁存，不变） */
-    for (unsigned int i = 0U; i < 3U; ++i)
-    {
-        o_r[i] = st->base_pos_m[i] + (k0 - core->r_m) * cx[i] +
-                (which == 2U ? arm->config.param.auto2.center_z_m * cz[i] : 0.0f);
-    }
     Auto3_Rotate(st->axis, st->phi_rad, st->p0_rel, rel);
     for (unsigned int i = 0U; i < 3U; ++i)
     {
-        p_d[i] = o_r[i] + rel[i];
+        p_d[i] = st->center_m[i] + rel[i];
         e_p[i] = p_d[i] - p_tcp[i];
     }
-    /* r 的观测差值在误差截幅前取：r_obs = r_current + 0.5 * (p_d - p_tcp)·core_x（精确线性，见文件顶部设计说明） */
-    r_obs_diff = Auto3_Dot(e_p, cx);
-
     /* 姿态任务：入口 TCP_Z 随圆周绕 axis 转到 z_d；e1、e2 = 绕 axis 转过的入口 TCP_X/Y，供误差投影用 */
     {
         float x0[3], y0[3], z0_e[3], z_cur[3], z_d[3];
@@ -313,7 +287,7 @@ static void Arm_UpdateAuto23Target(Arm_t *arm, uint8_t which)
     }
     if (!Auto3_SolveSpd5((const float (*)[5])gram, err, y))
     {
-        return;     /* 求解失败：保持上一周期目标，r 滤波也跳过本周期 */
+        return;     /* 求解失败：保持上一周期目标 */
     }
     {
         float peak = 0.0f;
@@ -345,17 +319,6 @@ static void Arm_UpdateAuto23Target(Arm_t *arm, uint8_t which)
         }
     }
 
-    /* r 的标量 KF：AUTO2/AUTO3 共用同一条估计，每周期持续融合，不设位移门限 */
-    if (p1->r_fixed == 0U)
-    {
-        const float r_obs = core->r_m + r_obs_diff;     /* O(r) 对 r 的系数是 -1，故观测差值系数为 1 */
-        float kk;
-
-        core->p_r += p1->r_q;
-        kk = core->p_r / (core->p_r + p1->r_r0);
-        core->r_m += kk * (r_obs - core->r_m);
-        core->p_r *= (1.0f - kk);
-    }
 }
 
 void Arm_UpdateAuto2Target(Arm_t *arm)
@@ -369,15 +332,8 @@ void Arm_UpdateAuto3Target(Arm_t *arm)
 }
 
 /*--------------------------------------ARM_AUTO1：科技核心初始对准 + 直线探测--------------------------------------*/
-/* 设计说明：
- * core_x 入口锁存 = 当时 TCP_Z，全程不变；z0 为入口在“重力轴（基座系 -Z，与 J0 转轴反向；J0 的 DH 参数
- * a=d=alpha=0，即 J0 绕基座 +Z 转）与 core_x”所在平面内、垂直 core_x 且与重力轴点乘为负的方向；x、z0 组成初始姿态。
- * 此后唯一未知量是 core_z 相对 z0 绕 core_x 转过的角度 theta：
- *   观测方程 z_obs(theta) = Rot(core_x, theta) * z0 对 theta 是非线性的（含 sin/cos）；
- *   但对已知的 z_obs 做 atan2 精确反解可以直接得到 theta_obs，使 "theta_obs = theta + noise" 对 theta 线性，
- *   等价于在这个特定几何下直接写出了 EKF 的线性化观测，用标量 KF 更新即可，不必再构造四元数的雅可比。
- * 约束：TCP_Z 与 core_x 保持共轴（2 维，绕 core_x 自转是冗余自由度，不约束）+ TCP 位置（3 维）= 5 维 DLS，
- * 复用上面已有的 Auto3_SolveSpd5。CH1 只能沿 core_z 正方向推进（物理上只有一个方向），位置误差过大时暂停。 */
+/* 反馈 TCP 拟合三维方向，目标关节角仅用于五维 DLS 线性化。
+ * core_x 固定为入口 TCP_Z，约束姿态但不约束平移方向。 */
 static bool Auto1_ComputeZ0(const float core_x[3], float z0[3])
 {
     const float gravity_axis[3] = {0.0f, 0.0f, -1.0f}; /* 基座系：重力轴，与 J0 的转轴（基座 +Z）反向 */
@@ -421,26 +377,10 @@ static void Auto1_ComputePerp(const float axis[3], float e1[3], float e2[3])
     Auto3_Cross(axis, e1, e2);
 }
 
-static float Auto1_WrapPi(float a)
-{
-    const float pi = 3.14159265358979323846f;
-
-    while (a > pi)
-    {
-        a -= 2.0f * pi;
-    }
-    while (a < -pi)
-    {
-        a += 2.0f * pi;
-    }
-    return a;
-}
-
-/* 入口：对齐关节目标，锁存 core_x/e1/e2/z0/entry_pos，重置 theta/r/s（每次重新进入 AUTO1 都会调用） */
+/* 入口：对齐关节目标，锁存 core_x/e1/e2/z0/entry_pos，重置拟合器和指令行程（每次重新进入 AUTO1 都会调用） */
 static void Arm_InitAuto1(Arm_t *arm)
 {
     ArmAutoCore_t *core = &arm->auto_core;
-    const ArmAuto1Param_t *p1 = &arm->config.param.auto1;
     const float (*t)[4] = (const float (*)[4])arm->observer.tcp_to_base;
 
     Arm_AlignJointTarget(arm);
@@ -454,10 +394,7 @@ static void Arm_InitAuto1(Arm_t *arm)
     core->ready = Auto1_ComputeZ0(core->core_x, core->z0) ? 1U : 0U;
     Auto1_ComputePerp(core->core_x, core->e1, core->e2);
 
-    core->theta_rad = 0.0f;
-    core->p_theta = p1->theta_q;
-    core->r_m = p1->r0_m;
-    core->p_r = p1->r_p0;   /* AUTO1 内不更新 r，先验方差写入，供 AUTO2/AUTO3 接续融合 */
+    Auto1Fit_Init(&core->fit, core->z0);
     core->s_m = 0.0f;
     core->pos_err_m = 0.0f;
     core->align_pending = 0U;
@@ -467,8 +404,9 @@ void Arm_UpdateAuto1Target(Arm_t *arm)
 {
     ArmAutoCore_t *core = &arm->auto_core;
     const ArmAuto1Param_t *p1 = &arm->config.param.auto1;
-    const IkNumericParam_t *ikp = &arm->config.param.ik.numeric;
     const uint8_t n = arm->config.param.joint_count;
+#if !ARM_AUTO1_GRAVITY_ONLY
+    const IkNumericParam_t *ikp = &arm->config.param.ik.numeric;
     const float cycle_s = arm->config.param.traj.cycle_s;
     float q[KIN_MAX_JOINTS];
     float frames[KIN_MAX_JOINTS][4][4];
@@ -476,13 +414,15 @@ void Arm_UpdateAuto1Target(Arm_t *arm)
     float row[5][KIN_MAX_JOINTS];
     float w_inv[KIN_MAX_JOINTS];
     float dq[KIN_MAX_JOINTS];
-    float r_off[3], p_tcp[3], a_cur[3], k[3], e_p[3], p_d[3], z_hat[3];
+    float r_off[3], p_tcp[3], a_cur[3], k[3], e_p[3], p_d[3];
+    const float *z_hat = core->fit.z_cmd;
     float err[5], y[5], gram[5][5];
     float pos_norm, rot_norm, scale;
     bool ff_active = false;     /* 本周期 CH1 是否在推进，决定是否输出前馈力 */
     const float (*end)[4];
     const float (*et)[4] = (const float (*)[4])arm->config.param.end_to_tcp;
 
+#endif
     if (core->align_pending != 0U)
     {
         Arm_InitAuto1(arm);
@@ -495,17 +435,28 @@ void Arm_UpdateAuto1Target(Arm_t *arm)
         return;
     }
 
-    /* CH1：只沿 core_z 正方向推进（物理上只有一个方向能动），位置误差过大时暂停，不具备后退能力 */
+    float measured[3], tracking[3];
+    for (unsigned i = 0; i < 3; ++i)
     {
-        const float push = Arm_RcAxis(arm->ik_rc.ch1) * p1->rate_mps * cycle_s;
-
-        if (push > 0.0f && core->pos_err_m <= p1->max_pos_err_m)
-        {
-            core->s_m += push;
-            ff_active = true;
-        }
+        measured[i] = arm->observer.tcp_position_m[i] - core->entry_pos_m[i];
+        tracking[i] = core->fit.offset_m[i] - measured[i];
+    }
+    core->pos_err_m = Auto3_Norm(tracking);
+    if (!isfinite(core->pos_err_m))
+    {
+        Arm_ExtForceClear(arm);
+        return;
+    }
+#if !ARM_AUTO1_GRAVITY_ONLY
+    if (core->s_m > 0.0f)
+#endif
+    {
+        Auto1Fit_Observe(&core->fit, measured, core->z0, p1->sample_step_m, p1->min_travel_m);
     }
 
+#if ARM_AUTO1_GRAVITY_ONLY
+    Arm_ExtForceClear(arm);
+#else
     for (uint8_t i = 0U; i < n; ++i)
     {
         q[i] = arm->joint_ctrl[i].target_deg;
@@ -522,7 +473,23 @@ void Arm_UpdateAuto1Target(Arm_t *arm)
         a_cur[i] = end[i][0] * et[0][2] + end[i][1] * et[1][2] + end[i][2] * et[2][2];   /* 当前 TCP_Z */
     }
 
-    Auto3_Rotate(core->core_x, core->theta_rad, core->z0, z_hat);   /* core_z 当前估计 */
+    /* Gate only on the IK residual, not impedance tracking error. */
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        e_p[i] = core->entry_pos_m[i] + core->fit.offset_m[i] - p_tcp[i];
+    }
+    const float ik_error = Auto3_Norm(e_p);
+    /* CH1 正向决定速度，CH0 只偏转方向。位置增量和前馈力共用平滑后的 z_cmd。 */
+    const float ch1 = Arm_RcAxis(arm->ik_rc.ch1);
+    const float ch0 = Arm_RcAxis(arm->ik_rc.ch0);
+    const float push = ch1 * p1->rate_mps * cycle_s;
+    if (ik_error <= p1->max_pos_err_m &&
+        Auto1Fit_Advance(&core->fit, core->core_x, ch0, ch1, push, cycle_s))
+    {
+        core->s_m += push;
+        ff_active = true;
+    }
+
     /* 前馈力：沿 z_hat 正方向 ARM_AUTO1_FF_FORCE_N（写 wrench 的 Fx Fy Fz）。wrench 是 TCP 系，所以把基座系的 z_hat 转到 TCP 系（R^T * z_hat）。
      * 本周期写入，下个周期的 Arm_ExtForceUpdate 映射成关节力矩（Arm_Run 里 ExtForceUpdate 在 UpdateTarget 之前） */
     {
@@ -542,16 +509,16 @@ void Arm_UpdateAuto1Target(Arm_t *arm)
     }
     for (unsigned int i = 0U; i < 3U; ++i)
     {
-        p_d[i] = core->entry_pos_m[i] + core->s_m * z_hat[i];
+        p_d[i] = core->entry_pos_m[i] + core->fit.offset_m[i];
         e_p[i] = p_d[i] - p_tcp[i];
     }
     Auto3_Cross(a_cur, core->core_x, k);     /* TCP_Z 对齐 core_x 的误差（小角近似） */
 
     pos_norm = Auto3_Norm(e_p);
     rot_norm = Auto3_Norm(k);
-    core->pos_err_m = pos_norm;
     if (!isfinite(pos_norm) || !isfinite(rot_norm))
     {
+        Arm_ExtForceClear(arm);
         return;
     }
     scale = pos_norm > ikp->max_pos_err_m ? ikp->max_pos_err_m / pos_norm : 1.0f;
@@ -599,6 +566,7 @@ void Arm_UpdateAuto1Target(Arm_t *arm)
     }
     if (!Auto3_SolveSpd5((const float (*)[5])gram, err, y))
     {
+        Arm_ExtForceClear(arm);
         return;     /* 求解失败：保持上一周期目标 */
     }
     {
@@ -629,34 +597,5 @@ void Arm_UpdateAuto1Target(Arm_t *arm)
             ctrl->target_deg = next;
         }
     }
-
-    /* 角度 EKF：预测（随机游走，方差每周期累加）+ 观测更新（位移足够大时才用方向观测修正 theta） */
-    {
-        float d[3];
-        float travel;
-
-        for (unsigned int i = 0U; i < 3U; ++i)
-        {
-            d[i] = p_tcp[i] - core->entry_pos_m[i];
-        }
-        travel = Auto3_Norm(d);
-        core->p_theta += p1->theta_q;
-        if (travel > p1->min_travel_m)
-        {
-            float z0_perp[3], c1, c2, theta_obs, innov, kk;
-
-            Auto3_Cross(core->core_x, core->z0, z0_perp);
-            for (unsigned int i = 0U; i < 3U; ++i)
-            {
-                d[i] /= travel;
-            }
-            c1 = Auto3_Dot(d, core->z0);
-            c2 = Auto3_Dot(d, z0_perp);
-            theta_obs = atan2f(c2, c1);
-            innov = Auto1_WrapPi(theta_obs - core->theta_rad);
-            kk = core->p_theta / (core->p_theta + p1->theta_r0);
-            core->theta_rad = Auto1_WrapPi(core->theta_rad + kk * innov);
-            core->p_theta *= (1.0f - kk);
-        }
-    }
+#endif
 }

@@ -127,15 +127,17 @@ bool Arm_SetState(Arm_t *arm, ArmState_t state)
         arm->ik_rc.align_pending = state == ARM_IK ? 1U : 0U;
         arm->spd_test.align_pending = state == ARM_SPD_TEST ? 1U : 0U;
         arm->force_test.align_pending = state == ARM_FORCE_TEST ? 1U : 0U;
-        /* 只有重新进入 ARM_AUTO1 才清零重新初始化 core_x/z0/theta/r；AUTO2/AUTO3 入口沿用上一次的估计 */
         arm->auto_core.align_pending = state == ARM_AUTO1 ? 1U : 0U;
-        if (state == ARM_AUTO1)
+        if (state == ARM_AUTO1 || state == ARM_PROTECTED)
         {
+            arm->auto_core.ready = 0U;
+            arm->auto_core.frame_valid = 0U;
             arm->auto_core.phi2_rad = 0.0f;
         }
         else if (previous_state == ARM_AUTO2 && arm->auto2.valid != 0U)
         {
-            arm->auto_core.phi2_rad = arm->auto2.phi_rad;   /* 清零 auto2.phi_rad 之前先锁存，AUTO3 入口要用 */
+            /* AUTO3 使用最终指令角，不是实测转角。 */
+            arm->auto_core.phi2_rad = arm->auto2.phi_rad;
         }
         arm->auto2.align_pending = state == ARM_AUTO2 ? 1U : 0U;
         arm->auto2.valid = 0U;
