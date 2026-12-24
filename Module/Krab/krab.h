@@ -1,5 +1,7 @@
 #ifndef KRAB_H
 #define KRAB_H
+#include "FreeRTOS.h"
+#include "queue.h"
 #include "RMMotor.h"
 #include "super_cap.h"
 #include "DMMotor.h"
@@ -40,9 +42,15 @@ typedef struct {
 } KrabParam_t;
 
 typedef struct {
+    QueueHandle_t cmd_queue;    /* NULL、队列为空或指令超时都按保护处理 */
+    uint32_t cmd_timeout_ms;
+} KrabComm_t;
+
+typedef struct {
     KrabPeriph_t periph;
     KrabMotor_t motor;
     KrabParam_t param;
+    KrabComm_t comm;
 } KrabConfig_t;
 
 /* 默认车体系。云台系输入时，yaw 为云台相对底盘的逆时针角。 */
@@ -52,6 +60,12 @@ typedef struct {
     bool gimbal_frame;
     float yaw_rad;
 } KrabInput_t;
+
+/* 输入层队列元素：Robot 层投递，Krab 任务按 publish_tick 判超时 */
+typedef struct {
+    KrabInput_t cmd;
+    TickType_t publish_tick;
+} KrabCmdMail_t;
 
 typedef struct {
     bool online;
@@ -86,9 +100,11 @@ typedef struct {
     ChassisPowerResult_t power;
 } Krab_t;
 
-/* 初始化时绑定反馈。每周期 Input -> Run（观测、控制、一次组发送）。 */
+/* 初始化时绑定反馈。Krab_Run 内含输入层（从 comm.cmd_queue 取指令）再观测、控制、一次组发送 */
 bool Krab_Init(Krab_t *krab, const KrabConfig_t *config);
 void Krab_Input(Krab_t *krab, const KrabInput_t *input);
+/* 输入层：从 comm.cmd_queue 取最新指令，队列为 NULL/为空/超时按保护处理 */
+void Krab_InputUpdate(Krab_t *krab);
 void Krab_Estimate(Krab_t *krab);
 void Krab_Control(Krab_t *krab);
 void Krab_Run(Krab_t *krab);

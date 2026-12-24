@@ -1,66 +1,75 @@
-//#include "main.h"
-//#include "cmsis_os.h"
-//#include "bmi088_driver.h"
-//#include "gpio.h"
-//#include "tim.h"
+#include "imu_temp_ctrl.h"
 
-//#define DES_TEMP    40.0f
-//#define KP          100.f
-//#define KI          50.f
-//#define KD          10.f
-//#define MAX_OUT     500
+#include <math.h>
+#include <string.h>
 
-//float gyro[3], accel[3], temp;
-//uint8_t forceStop = 0;
-//float out = 0;
-//float err = 0;
-//float err_l = 0;
-//float err_ll = 0;
-///**
-//************************************************************************
-//* @brief:      	IMU_TempCtrlTask(void const * argument)
-//* @param:       argument - ÈÎÎñ²ÎÊı
-//* @retval:     	void
-//* @details:    	IMUÎÂ¶È¿ØÖÆÈÎÎñº¯Êı
-//************************************************************************
-//**/
-//void IMU_TempCtrl(void const * argument)
-//{
-//    
-//        //osSemaphoreWait(imuBinarySem01Handle, osWaitForever);
-//        
-////        BMI088_read(gyro, accel, &temp);
-//			//temp=imu_data_rec->temperature_raw;
-//        err_ll = err_l;
-//        err_l = err;
-//        err = DES_TEMP - temp;
-//        out = KP*err + KI*(err + err_l + err_ll) + KD*(err - err_l);
-//        if (out > MAX_OUT) out = MAX_OUT;
-//        if (out < 0) out = 0.f;
-//        
-//        if (forceStop == 1)
-//        {
-//            out = 0.0f;
-//        }
-//        htim3.Instance->CCR4 = (uint16_t)out;
-//    
-//}
-/////**
-////************************************************************************
-////* @brief:      	HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
-////* @param:       GPIO_Pin - ´¥·¢ÖĞ¶ÏµÄGPIOÒı½Å
-////* @retval:     	void
-////* @details:    	GPIOÍâ²¿ÖĞ¶Ï»Øµ÷º¯Êı£¬´¦Àí¼ÓËÙ¶È¼ÆºÍÍÓÂİÒÇÖĞ¶Ï
-////************************************************************************
-////**/
-//////void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
-//////{
-//////    if(GPIO_Pin == ACC_INT_Pin)
-//////    {
-//////        osSemaphoreRelease(imuBinarySem01Handle);
-//////    }
-//////    else if(GPIO_Pin == GYRO_INT_Pin)
-//////    {
+static float IMUTemp_Output(IMUTempCtrl_t *ctrl, float pulse)
+{
+    const float max = ctrl->config.param.pid.output_max;
+    if (!isfinite(pulse) || pulse < 0.0f) pulse = 0.0f;
+    if (!isfinite(max) || max < 0.0f) pulse = 0.0f;
+    else if (pulse > max) pulse = max;
 
-//////    }
-//////}
+    if (ctrl->config.periph.timer != NULL)
+    {
+        BSP_PWM_SetPulse(ctrl->config.periph.timer, ctrl->config.periph.channel,
+                         (uint32_t)(pulse + 0.5f));
+    }
+    ctrl->output_pulse = pulse;
+    return pulse;
+}
+
+void IMUTemp_Init(IMUTempCtrl_t *ctrl, const IMUTempConfig_t *config)
+{
+    memset(ctrl, 0, sizeof(*ctrl));
+    ctrl->config = *config;
+    const IMUTempPIDParam_t *p = &config->param.pid;
+    PIDInitialize(&ctrl->pid, p->kp, p->ki, p->kd, p->d_alpha,
+                  p->sum_error_max, p->output_max);
+
+    if (config->periph.timer != NULL && config->param.enable)
+    {
+        BSP_PWM_SetPulse(config->periph.timer, config->periph.channel, 0U);
+        BSP_PWM_Start(config->periph.timer, config->periph.channel);
+    }
+    ctrl->status = config->param.enable ? IMU_TEMP_SENSOR_INVALID : IMU_TEMP_DISABLED;
+}
+
+float IMUTemp_Update(IMUTempCtrl_t *ctrl, float temperature_c)
+{
+    const IMUTempParam_t *param = &ctrl->config.param;
+    ctrl->temperature_c = temperature_c;
+    ++ctrl->update_count;
+
+    if (!param->enable || ctrl->config.periph.timer == NULL)
+    {
+        ctrl->status = IMU_TEMP_DISABLED;
+        PIDReset(&ctrl->pid);
+        return IMUTemp_Output(ctrl, 0.0f);
+    }
+
+    /* ä¼ æ„Ÿå™¨æ— æ•ˆï¼šéæœ‰é™å€¼æˆ–è¶…å‡ºé‡ç¨‹ï¼Œå…³æ–­å¹¶å¤ä½ï¼Œä¸é”å­˜ï¼Œè¯»æ•°æ¢å¤åè‡ªåŠ¨ç»§ç»­ */
+    if (!isfinite(temperature_c) ||
+        temperature_c < param->sensor_min_c ||
+        temperature_c > param->sensor_max_c)
+    {
+        ctrl->status = IMU_TEMP_SENSOR_INVALID;
+        PIDReset(&ctrl->pid);
+        return IMUTemp_Output(ctrl, 0.0f);
+    }
+
+    /* è¶…æ¸©ç¡¬å…³æ–­ï¼šè¾¾åˆ°ä¸Šé™ç«‹å³å…³æ–­å¹¶é”å­˜ï¼Œå›è½åˆ°ä¸Šé™å‡æ»ç¯ä»¥ä¸‹æ‰æ¢å¤ */
+    if (temperature_c >= param->cutoff_temp_c ||
+        (ctrl->status == IMU_TEMP_OVER_TEMP &&
+         temperature_c > param->cutoff_temp_c - param->cutoff_hysteresis_c))
+    {
+        ctrl->status = IMU_TEMP_OVER_TEMP;
+        PIDReset(&ctrl->pid);
+        return IMUTemp_Output(ctrl, 0.0f);
+    }
+
+    ctrl->status = IMU_TEMP_RUNNING;
+    float pulse = PIDUpdate(&ctrl->pid, param->target_temp_c - temperature_c);
+    if (pulse < 0.0f) pulse = 0.0f;
+    return IMUTemp_Output(ctrl, pulse);
+}

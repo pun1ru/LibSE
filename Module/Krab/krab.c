@@ -1,6 +1,7 @@
 #include "krab.h"
 #include "bsp_timer.h"
 #include "krab_wheelctrl.h"
+#include "task.h"
 #if CHASSIS_POWER_WHEELS != 4
 #error Krab requires a four-wheel allocator
 #endif
@@ -33,6 +34,22 @@ bool Krab_Init(Krab_t *k, const KrabConfig_t *cfg)
 void Krab_Input(Krab_t *k, const KrabInput_t *input)
 {
     if (k) k->input = input ? *input : (KrabInput_t){0};
+}
+
+void Krab_InputUpdate(Krab_t *k)
+{
+    if (!k) return;
+    KrabInput_t input = {.state = KRAB_PROTECTED};
+    const KrabComm_t *comm = &k->config.comm;
+    KrabCmdMail_t mail;
+    if (comm->cmd_queue != NULL &&
+        xQueuePeek(comm->cmd_queue, &mail, 0U) == pdPASS &&
+        (TickType_t)(xTaskGetTickCount() - mail.publish_tick) <=
+            pdMS_TO_TICKS(comm->cmd_timeout_ms))
+    {
+        input = mail.cmd;
+    }
+    Krab_Input(k, &input);
 }
 
 static void Krab_UpdateJointAngle(Krab_t *k)
@@ -145,6 +162,9 @@ static void Krab_JointControl(Krab_t *k)
 void Krab_Run(Krab_t *krab)
 {
     if (!krab || !krab->initialized) return;
+
+    /*--------------------------------------输入--------------------------------------*/
+    Krab_InputUpdate(krab);
 
     /*--------------------------------------观测--------------------------------------*/
     Krab_Estimate(krab);
