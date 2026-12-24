@@ -50,6 +50,7 @@ ext_game_robot_HP_t              ext_game_robot_HP;          //0X0003
 ext_event_data_t                 ext_event_data;             //0X0101
 ext_referee_warning_t            ext_referee_warning;        //0X0104
 ext_dart_info_t                  ext_dart_info;              //0X0105
+volatile uint32_t referee_status_seq, referee_heat_seq;
 ext_robot_status_t               ext_game_robot_status;      //0X0201
 ext_power_heat_data_t            ext_power_heat_data;        //0X0202
 ext_robot_pos_t                  ext_robot_pos;              //0X0203
@@ -220,12 +221,16 @@ void Referee_Receive_Data_Processing(uint16_t SOF, uint16_t CmdID, uint8_t* judg
 
     //8.	机器人状态数据（0x0201）
     case ROBOT_STATUS:
-        RefereeCopyFixedData(CmdID, &ext_game_robot_status, sizeof(ext_game_robot_status), data_length, payload);
+        if (RefereeCopyFixedData(CmdID, &ext_game_robot_status, sizeof(ext_game_robot_status), data_length, payload)) {
+            ++referee_status_seq;
+        }
         break;
 
     //9.	实时功率热量数据(0x0202)
     case POWER_HEAT_DATA:
-        RefereeCopyFixedData(CmdID, &ext_power_heat_data, sizeof(ext_power_heat_data), data_length, payload);
+        if (RefereeCopyFixedData(CmdID, &ext_power_heat_data, sizeof(ext_power_heat_data), data_length, payload)) {
+            ++referee_heat_seq;
+        }
         break;
 
     //10.机器人位置数据(0X0203)

@@ -7,12 +7,6 @@
 #include "position_tran.h"
 #include "task.h"
 
-/* yaw 的 DM 电机维护节拍（Gimbal_Run 调用次数），参照 hero_up 的电机发送逻辑 */
-#define GIMBAL_YAW_ENABLE_RESEND_DIV    200U
-#define GIMBAL_YAW_PROTECT_MAINT_DIV    16U
-#define GIMBAL_YAW_DISABLE_SLOT         0U
-#define GIMBAL_YAW_CLEAR_SLOT           8U
-
 #define GIMBAL_FRAME_Y_INDEX    1U      /* 向量的 y 分量下标 */
 #define GIMBAL_FRAME_Z_INDEX    2U      /* 向量的 z 分量下标 */
 #define GIMBAL_HORIZON_MIN      0.02f   /* 指向向量水平投影下限，目标接近天顶时冻结 yaw */
@@ -146,9 +140,12 @@ void Gimbal_Init(Gimbal_t *gimbal, const GimbalConfig_t *config)
     gimbal->yaw_speed_use_gyro = config->param.yaw_speed_use_gyro;
     gimbal->pitch_speed_use_gyro = config->param.pitch_speed_use_gyro;
     gimbal->state = config->state.init_state;
-    gimbal->yaw_enable_divider = GIMBAL_YAW_ENABLE_RESEND_DIV - 1U;
+    gimbal->dm_last_state = gimbal->state;
     /* 反馈帧绑到各自的 CAN 实例，回调只把数据解析进电机对象 */
-    (void)Motor_BindCan(config->motor.yaw, config->periph.yaw_can);
+    if (config->motor.yaw != NULL)
+    {
+        (void)Motor_BindCan(config->motor.yaw, config->periph.yaw_can);
+    }
     (void)Motor_BindCan(config->motor.pitch, config->periph.pitch_can);
     RateDividerInit(&gimbal->controller.angle_loop, config->param.angle_loop_div);
     RateDividerInit(&gimbal->controller.speed_loop, config->param.speed_loop_div);
@@ -240,6 +237,12 @@ void Gimbal_Estimate(Gimbal_t *gimbal)
     for (uint8_t i = 0U; i < GIMBAL_AXIS_COUNT; ++i)
     {
         const Motor_t *motor = gimbal->motor[i];
+        if (motor == NULL)
+        {
+            obs->joint_deg[i] = 0.0f;
+            obs->joint_omega_dps[i] = 0.0f;
+            continue;
+        }
         float direction = Motor_Direction(motor);
         obs->joint_deg[i] = direction * motor->feedback.abs_angle_deg;
         if (gimbal->speed_diff_div[i] == 0U)
@@ -437,42 +440,45 @@ static void Gimbal_TargetInput(Gimbal_t *gimbal)
 }
 
 /*--------------------------------------通信--------------------------------------*/
-/* 只维护 yaw 的 DM 电机，pitch 的 LK 同 hero_up 不发运行 / 停止命令，保护态只发零电流
- * 保护态：零力矩帧由输出发送，这里按节拍补发失能和清错
- * 非保护态：退出保护的首周期立即使能，之后定期重发，电机晚于主控上电时也能使能上 */
-static void Gimbal_MaintainYaw(Gimbal_t *gimbal)
+/* 双轴维护 yaw；单 Pitch 云台维护 Pitch 的 MIT 电机。
+ * 保护态持续发送全零 MIT 帧：电机虽然保持失能，但会响应控制帧并回传位置、速度、力矩。
+ * 使能、失能和清错只维护状态边沿，不按节拍重发。 */
+static void Gimbal_Communicate(Gimbal_t *gimbal)
 {
-    Motor_t *yaw_motor = gimbal->motor[GIMBAL_YAW];
-
-    if (gimbal->state == GIMBAL_PROTECTED)
+    Motor_t *dm_motor = gimbal->motor[GIMBAL_YAW];
+    if (dm_motor == NULL) dm_motor = gimbal->motor[GIMBAL_PITCH];
+    if (dm_motor == NULL || dm_motor->motorcmd.control_mode != MODE_MIT)
     {
-        if (gimbal->yaw_protect_slot == GIMBAL_YAW_DISABLE_SLOT)
-        {
-            yaw_motor->motorops.disable(yaw_motor);
-        }
-        else if (gimbal->yaw_protect_slot == GIMBAL_YAW_CLEAR_SLOT)
-        {
-            yaw_motor->motorops.clearerror(yaw_motor);
-        }
-        gimbal->yaw_protect_slot = (uint8_t)((gimbal->yaw_protect_slot + 1U) %
-                                             GIMBAL_YAW_PROTECT_MAINT_DIV);
-        gimbal->yaw_enable_divider = GIMBAL_YAW_ENABLE_RESEND_DIV - 1U;
+        gimbal->dm_last_state = gimbal->state;
         return;
     }
 
-    gimbal->yaw_protect_slot = 0U;
-    if (++gimbal->yaw_enable_divider >= GIMBAL_YAW_ENABLE_RESEND_DIV)
+    /* 与 arm 分支一致：保护状态边沿只发送一次失能/清错和使能。 */
+    if (gimbal->dm_last_state != GIMBAL_PROTECTED &&
+        gimbal->state == GIMBAL_PROTECTED)
     {
-        gimbal->yaw_enable_divider = 0U;
-        yaw_motor->motorops.enable(yaw_motor);
+        if (dm_motor->motorops.disable != NULL)
+        {
+            dm_motor->motorops.disable(dm_motor);
+        }
+        if (dm_motor->motorops.clearerror != NULL)
+        {
+            dm_motor->motorops.clearerror(dm_motor);
+        }
     }
-}
+    else if (gimbal->dm_last_state == GIMBAL_PROTECTED &&
+             gimbal->state != GIMBAL_PROTECTED)
+    {
+        if (dm_motor->motorops.enable != NULL)
+        {
+            dm_motor->motorops.enable(dm_motor);
+        }
+    }
 
-static void Gimbal_Communicate(Gimbal_t *gimbal)
-{
-    /* 使能帧排在本周期力矩帧之前，退出保护的第一帧力矩就能生效 */
-    Gimbal_MaintainYaw(gimbal);
+    /* 保护态下控制层已把输出清零。继续发送全零 MIT 帧，
+     * 让电机在失能状态下仍能响应并回传反馈，不会重新进入闭环。 */
     Gimbal_ApplyOutput(gimbal);
+    gimbal->dm_last_state = gimbal->state;
 }
 
 void Gimbal_Run(Gimbal_t *gimbal)

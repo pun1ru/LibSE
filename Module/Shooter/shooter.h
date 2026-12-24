@@ -29,6 +29,7 @@ typedef enum {
 /* 上层（状态机）经消息队列发给摩擦轮的命令，只给状态，转速是模块的固有参数 */
 typedef struct {
     ShooterState_t state;
+    uint8_t stir_request; /* 同一条邮箱消息，超时随摩擦轮一起保护 */
 } ShooterCmd_t;
 
 /* 队列里的元素：命令加发布时刻，摩擦轮据此判断上层是否失联 */
@@ -109,6 +110,7 @@ typedef struct {
 typedef struct {
     ShooterConfig_t config;
     ShooterState_t state;
+    uint8_t stir_request;
     ShooterObserver_t observer;
     ShooterController_t controller;
 } Shooter_t;

@@ -5,6 +5,7 @@
 
 #include "FreeRTOS.h"
 #include "Madgwick.h"
+#include "imu_temp_ctrl.h"
 #include "queue.h"
 
 /* INS 只有观测和通信两层：INS_Run 读 BMI088、过滤波器，再把姿态快照发布到队列
@@ -40,6 +41,7 @@ typedef struct {
 typedef struct {
     INSComm_t comm;
     INSParam_t param;
+    IMUTempConfig_t temp;       ///< IMU 加热温控配置
 } INSConfig_t;
 
 /*--------------------------------------对象--------------------------------------*/
@@ -51,6 +53,7 @@ typedef struct {
     float gyro_dps[3];      ///< 与 gyro_rads 同一时刻的 deg/s 形式，只为观察方便，不参与计算
     float accel[3];         ///< 机体系加速度 m/s^2，已经过 mount
     float temperature;
+    IMUTempCtrl_t temp_ctrl;    ///< 加热温控，每个观测周期用最新温度更新
     uint8_t ready;
     uint8_t init_status;
     uint32_t update_count;

@@ -87,6 +87,8 @@ static ShooterCmd_t GimbalAmmoState_UpdateShooter(GimbalAmmoState_t *state, cons
     {
         cmd.state = (state->fric_on != 0U) ? SHOOTER_ENABLED : SHOOTER_STANDBY;
     }
+    cmd.stir_request = cmd.state == SHOOTER_ENABLED && command != NULL &&
+                       command->switch_left == DT7_RC_SW_DOWN;
     state->shooter_state = cmd.state;
     return cmd;
 }

@@ -9,7 +9,6 @@ static const float insInitQuat[4] = {0.0f, 1.0f, 0.0f, 0.0f};
 
 #define INS_RAD_TO_DEG  57.295779513f
 
-//温控还没上
 void INS_Init(INS_t *ins, const INSConfig_t *config)
 {
     memset(ins, 0, sizeof(*ins));
@@ -17,6 +16,7 @@ void INS_Init(INS_t *ins, const INSConfig_t *config)
     memcpy(ins->mount, config->param.mount, sizeof(ins->mount));
     MadgwickAHRS_Init(&ins->attitude, config->param.beta);
     memcpy(ins->attitude.q, insInitQuat, sizeof(insInitQuat));
+    IMUTemp_Init(&ins->temp_ctrl, &config->temp);
 }
 
 uint8_t INS_Connect(INS_t *ins)
@@ -51,6 +51,7 @@ static void INS_Observe(INS_t *ins, float dt)
                         ins->mount[i][2] * accel_sensor[2];
     }
     ins->temperature = (float)raw_temp * BMI088_TEMP_FACTOR + BMI088_TEMP_OFFSET;
+    (void)IMUTemp_Update(&ins->temp_ctrl, ins->temperature);
     MadgwickAHRS_Update(&ins->attitude, ins->gyro_rads[0], ins->gyro_rads[1],
                         ins->gyro_rads[2], ins->accel[0], ins->accel[1],
                         ins->accel[2], dt);

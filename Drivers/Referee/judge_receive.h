@@ -969,6 +969,7 @@ extern ext_game_robot_HP_t              ext_game_robot_HP;          //0X0003
 extern ext_event_data_t                 ext_event_data;             //0X0101
 extern ext_referee_warning_t            ext_referee_warning;        //0X0104
 extern ext_dart_info_t                  ext_dart_info;              //0X0105
+extern volatile uint32_t referee_status_seq, referee_heat_seq;
 extern ext_robot_status_t               ext_game_robot_status;      //0X0201
 extern ext_power_heat_data_t            ext_power_heat_data;        //0X0202
 extern ext_robot_pos_t                  ext_robot_pos;              //0X0203

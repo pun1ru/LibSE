@@ -215,8 +215,7 @@ typedef struct {
     uint16_t speed_diff_count[GIMBAL_AXIS_COUNT];   ///< 当前窗口已累计的估计次数
     float speed_diff_last_deg[GIMBAL_AXIS_COUNT];   ///< 上一个窗口末的关节角
     uint8_t speed_diff_ready[GIMBAL_AXIS_COUNT];    ///< 差分起点是否有效，观测中断后清零
-    uint16_t yaw_enable_divider;    ///< yaw 使能重发计数
-    uint8_t yaw_protect_slot;       ///< 保护态下失能、清错的补发节拍
+    GimbalState_t dm_last_state;   ///< DM 使能/失能只在保护状态边沿发送
 } Gimbal_t;
 
 void Gimbal_Init(Gimbal_t *gimbal, const GimbalConfig_t *config);
