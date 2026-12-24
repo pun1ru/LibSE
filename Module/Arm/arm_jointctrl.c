@@ -749,6 +749,20 @@ void Arm_UpdateTarget(Arm_t *arm)
         Arm_UpdateAuto1Target(arm);
         break;
 
+    case ARM_SERVANT:
+        if (arm->host.ctrl_align_pending != 0U)
+        {
+            Arm_AlignJointTarget(arm);
+            arm->host.ctrl_align_pending = 0U;
+        }
+        for (uint8_t i = 0U; i < Arm_JointCount(arm); ++i)
+        {
+            ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
+            ctrl->target_deg = DoubleEdgeLimiter(arm->servant_target_deg[i],
+                                                 ctrl->limit_min_deg, ctrl->limit_max_deg);
+        }
+        break;
+
     case ARM_ENABLE:
         if (arm->host.ctrl_align_pending != 0U)
         {
@@ -903,7 +917,7 @@ void Arm_UpdateTarget(Arm_t *arm)
  * 误差不做最短路径折叠；控制输出写进各电机并发送 */
 void Arm_JointControl(Arm_t *arm)
 {
-    if (arm->state != ARM_ENABLE && arm->state != ARM_HOST &&
+    if (arm->state != ARM_ENABLE && arm->state != ARM_SERVANT && arm->state != ARM_HOST &&
         arm->state != ARM_IK && arm->state != ARM_POS_TEST &&
         arm->state != ARM_TRAJ && arm->state != ARM_TRAJ_CART &&
         arm->state != ARM_SPD_TEST && arm->state != ARM_FORCE_TEST &&
@@ -930,11 +944,26 @@ void Arm_JointControl(Arm_t *arm)
         Motor_t *motor = arm->config.motor.joint[i];
         const float observed_deg = arm->observer.motor_deg[i];
         const bool position_mode = motor->motorcmd.control_mode == MODE_POSITION;
+#if ARM_AUTO1_GRAVITY_ONLY
+        if (arm->state == ARM_AUTO1)
+        {
+            PIDReset(&ctrl->pid);
+            PIDReset(&ctrl->spd_pid);
+            ctrl->output = 0.0f;
+#if ARM_GRAVITY_OUTPUT
+            if (!position_mode)
+            {
+                ctrl->output = Arm_LimitTotalTorque(arm, i, Arm_AddGravity(arm, i, 0.0f));
+            }
+#endif
+            continue;
+        }
+#endif
         const uint8_t bit = (uint8_t)(1U << i);
         const bool spd_test = arm->state == ARM_SPD_TEST;
         const bool speed_loop = spd_test && (arm->spd_test.speed_mask & bit) != 0U;
         const bool closed_loop =
-            (arm->state == ARM_ENABLE) || (arm->state == ARM_IK) ||
+            (arm->state == ARM_ENABLE) || (arm->state == ARM_SERVANT) || (arm->state == ARM_IK) ||
             (arm->state == ARM_POS_TEST) || (arm->state == ARM_TRAJ) ||
             (arm->state == ARM_TRAJ_CART) ||
             (arm->state == ARM_AUTO1) || (arm->state == ARM_AUTO2) || (arm->state == ARM_AUTO3) ||
@@ -1092,7 +1121,7 @@ void Arm_SendJointCommand(Arm_t *arm)
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         const bool active =
-            arm->state == ARM_ENABLE || arm->state == ARM_IK ||
+            arm->state == ARM_ENABLE || arm->state == ARM_SERVANT || arm->state == ARM_IK ||
             arm->state == ARM_POS_TEST || arm->state == ARM_TRAJ ||
             arm->state == ARM_TRAJ_CART || arm->state == ARM_SPD_TEST ||
             arm->state == ARM_FORCE_TEST ||

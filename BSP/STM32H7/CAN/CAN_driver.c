@@ -1003,11 +1003,6 @@ BaseType_t CANTransmit_EnqueueExtended(
 BaseType_t CANTransmit_Enqueue(BSP_CAN_Handle_t *hcan, uint16_t std_id,
                                const uint8_t data[CAN_FRAME_DATA_MAX])
 {
-#if defined(FDCAN3)
-    if (hcan != NULL && hcan->Instance == FDCAN3 && hcan->Init.FrameFormat == FDCAN_FRAME_FD_BRS) {
-        return CANTransmit_EnqueueFD(hcan, std_id, data, 8U, 1U);
-    }
-#endif
     return CANTransmit_EnqueueLength(hcan, std_id, data,
                                      CAN_FRAME_DATA_MAX);
 }
