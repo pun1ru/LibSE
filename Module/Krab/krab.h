@@ -11,6 +11,10 @@
 
 typedef enum { KRAB_PROTECTED = 0, KRAB_NORMAL } KrabState_t;
 typedef enum {
+    KRAB_JOINT_FREE = 0, KRAB_JOINT_FOLLOW, KRAB_JOINT_STAIR1,
+    KRAB_JOINT_STAIR2, KRAB_JOINT_STAIR3, KRAB_JOINT_MODE_COUNT
+} KrabJointMode_t;
+typedef enum {
     KRAB_FL = CHASSIS_FL, KRAB_FR = CHASSIS_FR, KRAB_BR = CHASSIS_BR, KRAB_BL = CHASSIS_BL,
     KRAB_WHEEL_COUNT = CHASSIS_WHEEL_COUNT
 } KrabWheel_t;
@@ -29,6 +33,30 @@ typedef struct {
     DMMotor_t *joint[KRAB_WHEEL_COUNT];
 } KrabMotor_t;
 typedef struct {
+    uint16_t zero_point;
+    int8_t direction;
+    struct { float min_deg, max_deg; } limit;
+    struct { float kp, ki, kd, d_alpha, sum_error_max, output_max; } gain;
+} KrabJointParam_t;
+
+typedef struct {
+    float speed_dps, stall_dps, stall_nm;
+    uint32_t stall_ms, timeout_ms, rx_timeout_ms;
+    struct { float kp, ki, kd, d_alpha, sum_error_max, output_max; } gain;
+} KrabHomeParam_t;
+
+typedef struct {
+    PIDStruct speed_pid;
+    float zero_rad;
+    uint32_t stall_start_ms, last_frame;
+    bool timing, done;
+} KrabHomeAxis_t;
+typedef struct {
+    const KrabJointParam_t *joint; // 按轮位索引的常驻标定表
+    KrabHomeParam_t home;
+    struct { float front, rear; } pose_deg[KRAB_JOINT_MODE_COUNT];
+    float stair1_rear_ff_nm;
+    float follow_rate_dps;
     bool wheel_output_enabled;   // 默认禁止行走电流，不影响反馈与控制解算
     ChassisGeometry_t geometry;
     float wheel_radius_m;
@@ -57,6 +85,7 @@ typedef struct {
 typedef struct {
     KrabState_t state;
     float vx_mps, vy_mps, wz_radps;
+    KrabJointMode_t joint_mode;
     bool gimbal_frame;
     float yaw_rad;
 } KrabInput_t;
@@ -73,7 +102,9 @@ typedef struct {
     float wheel_angle_rad[KRAB_WHEEL_COUNT]; // 轮端多圈角，按安装方向修正
     ChassisWheels_t wheels;
     bool joint_online[KRAB_WHEEL_COUNT];
-    float joint_angle_rad[KRAB_WHEEL_COUNT];
+    float joint_angle_rad[KRAB_WHEEL_COUNT]; // signed multi-turn angle
+    float joint_abs_rad[KRAB_WHEEL_COUNT]; // signed single-turn angle
+    bool joint_out_of_range[KRAB_WHEEL_COUNT];
     ChassisTwist_t chassis;
 } KrabObserver_t;
 
@@ -97,6 +128,15 @@ typedef struct {
     KrabObserver_t observer;
     SuperCap_t super_cap;
     KrabWheelControl_t wheel;
+    struct {
+        PIDStruct pid[KRAB_WHEEL_COUNT];
+        float target_deg[KRAB_WHEEL_COUNT]; // multi-turn PID reference
+        KrabHomeAxis_t home[KRAB_WHEEL_COUNT];
+        uint32_t home_start_ms;
+        bool homing, calibrated, home_fault;
+        uint32_t last_ms;
+        bool active;
+    } joint;
     ChassisPowerResult_t power;
 } Krab_t;
 

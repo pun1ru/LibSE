@@ -438,7 +438,8 @@ static void Arm_StartTraj(Arm_t *arm)
         const ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
         q0[i] = arm->observer.joint_deg[i];
-        qf[i] = q0[i] + (arm->config.param.traj.end_abs_deg[i] - arm->observer.joint_abs_deg[i]);
+        const float end_abs = tr->remote ? tr->remote_abs_deg[i] : arm->config.param.traj.end_abs_deg[i];
+        qf[i] = q0[i] + (end_abs - arm->observer.joint_abs_deg[i]);
         if (!(qf[i] >= ctrl->limit_min_deg && qf[i] <= ctrl->limit_max_deg))
         {
             reject |= (uint8_t)(1U << i);   /* 也挡住 NaN */
@@ -476,7 +477,14 @@ static void Arm_UpdateTrajTarget(Arm_t *arm)
 {
     ArmTraj_t *tr = &arm->traj;
 
-    if (tr->ch4 > ARM_TEST_CH4_SWITCH_THRESHOLD)
+    if (tr->remote) {
+        if (tr->remote_pending) {
+            tr->remote_pending = false;
+            tr->running = 0U;
+            Arm_StartTraj(arm);
+            if (tr->reject_mask) (void)Arm_SetState(arm, ARM_PROTECTED);
+        }
+    } else if (tr->ch4 > ARM_TEST_CH4_SWITCH_THRESHOLD)
     {
         if (tr->ch4_switch_armed != 0U)
         {

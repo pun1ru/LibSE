@@ -147,6 +147,9 @@ void ArmState_Apply(ArmStateMachine_t *sm, Arm_t *arm)
     const uint32_t now = BSP_Timer_GetTickMs();
     if (!received || now - mail.publish_ms > sm->config.cmd_timeout_ms) {
         sm->adapter.valid = false;
+        sm->adapter.pose = 0U;
+        sm->adapter.followflag = sm->adapter.stairflag1 = false;
+        sm->adapter.stairflag2 = sm->adapter.stairflag3 = false;
         Arm_SetRcOnline(arm, false);
         Arm_SetRcInput(arm, 0, 0, 0, 0, 0);
         (void)Arm_SetState(arm, ARM_PROTECTED);

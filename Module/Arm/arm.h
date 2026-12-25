@@ -399,6 +399,8 @@ typedef struct {
     int16_t ch4;
     float t_s;                      /* 轨迹已运行时间 */
     TrajJoint_t traj;
+    bool remote, remote_pending;
+    float remote_abs_deg[ARM_MAX_JOINTS];
 } ArmTraj_t;//测试太简陋 不要ch4原数据传了 
 
 /* ARM_TRAJ_CART 运行状态。位姿均为 DH 末端系在基座系下的 4x4 变换，时间参数与 ARM_TRAJ 共用 */

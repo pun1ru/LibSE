@@ -109,9 +109,17 @@ typedef enum {
     B2B_ARM_SUB_AUTO2,
     B2B_ARM_SUB_AUTO3,
     B2B_ARM_SUB_FREE,
+    B2B_ARM_SUB_IK = 7U,
+    B2B_ARM_SUB_STAIR = 8U,
 } B2BArmSubstate_t;
 
 /* 底盘 -> 机械臂 flags：bit0 取矿中，bit1~3 矿位索引（0~7） */
+// Chassis -> arm: one-hot pose flags, only valid in STAIR.
+#define B2B_ARM_FLAG_FOLLOW         (1U << 4)
+#define B2B_ARM_FLAG_STAIR1         (1U << 5)
+#define B2B_ARM_FLAG_STAIR2         (1U << 6)
+#define B2B_ARM_FLAG_STAIR3         (1U << 7)
+#define B2B_ARM_POSE_MASK           0xF0U
 #define B2B_ARM_MINE_ACTIVE         (1U << 0)
 #define B2B_ARM_MINE_INDEX_SHIFT    1U
 #define B2B_ARM_MINE_INDEX_MASK     (0x07U << B2B_ARM_MINE_INDEX_SHIFT)
@@ -136,8 +144,9 @@ typedef struct {
     B2BImu_t imu;
     B2BAngle_t gimbal_target;
     B2BAngle_t gimbal_actual;
-    B2BState_t state;           /* 云台指令或从板反馈；接收均解到此字段 */
-    B2BState_t arm_state;       /* 主板发送专用，避免两种 flags 串用 */
+    B2BState_t state;           /* 子板发送反馈；各角色接收状态均解到此字段 */
+    B2BState_t gimbal_state;    /* 主板 -> 云台 0x303 */
+    B2BState_t arm_state;       /* 主板 -> 机械臂 0x310 */
     B2BArmAngles_t arm_targets;
     B2BArmAngles_t arm_actual;
     uint32_t timestamp_ms;
@@ -174,6 +183,8 @@ typedef struct {
     B2BData_t tx;
     B2BData_t rx[B2B_ROLE_COUNT];       /* 按发送方角色保存最近解析结果 */
     bool online[B2B_ROLE_COUNT];
+    volatile B2BRole_t active_peer;  /* 主板发布给 INS；0 表示无唯一子板 */
+    uint8_t peer_slots;             /* 本次选中子板后收到的反馈槽位 */
     uint8_t tx_started[4][B2B_SLOT_MAX];
     uint32_t last_send_ms[4][B2B_SLOT_MAX];
     uint32_t tx_count[4][B2B_SLOT_MAX];

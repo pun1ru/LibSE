@@ -179,6 +179,7 @@ bool Arm_SetState(Arm_t *arm, ArmState_t state)
         arm->traj_cart.reject = 0U;
         arm->traj_cart.t_s = 0.0f;
         arm->traj.ch4_switch_armed = 0U;
+        arm->traj.remote = arm->traj.remote_pending = false;
         arm->traj.running = 0U;
         arm->traj.done = 0U;
         arm->traj.reject_mask = 0U;
@@ -600,7 +601,8 @@ void Arm_Run(Arm_t *arm)
     /* TCP 目标力依赖本周期的关节角，只计算，是否输出由 ARM_EXTFORCE_OUTPUT 决定 */
     Arm_ExtForceUpdate(arm);
     /* 夹爪状态机依赖本周期的夹爪电机反馈，只算力矩指令，由发送层写进 tcp_motor */
-    Arm_GripperUpdate(arm);
+    if (arm->traj.remote) Arm_GripperClear(arm);
+    else Arm_GripperUpdate(arm);
 
     /*--------------------------------------控制与通信--------------------------------------*/
     Arm_UpdateTarget(arm);

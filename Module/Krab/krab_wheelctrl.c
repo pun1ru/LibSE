@@ -68,7 +68,8 @@ static void Krab_SendWheelCommand(Krab_t *k)
     // 在发送前统一门控，禁用时主动覆盖上一周期指令，仍可观察解算值。
     for (unsigned i = 0; i < KRAB_WHEEL_COUNT; ++i) {
         k->config.motor.wheel[i]->base.motorcmd.current =
-            (k->state == KRAB_NORMAL && k->config.param.wheel_output_enabled) ? k->wheel.output_raw[i] : 0.0f;
+            (k->state == KRAB_NORMAL && k->config.param.wheel_output_enabled &&
+             (k->input.joint_mode == KRAB_JOINT_FREE || (k->joint.calibrated && k->joint.active))) ? k->wheel.output_raw[i] : 0.0f;
     }
     RMMotor_SendGroupCommand(k->config.motor.wheel[0]);
 }

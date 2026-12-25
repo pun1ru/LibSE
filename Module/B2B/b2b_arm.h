@@ -17,7 +17,8 @@ typedef struct {
     uint32_t pair_window_ms, target_timeout_ms;
     uint32_t consumed[3];
     uint32_t target_ms;
-    uint8_t substate;
+    uint8_t substate, pose;
+    bool followflag, stairflag1, stairflag2, stairflag3;
     bool valid;
 } B2BArmAdapter_t;
 

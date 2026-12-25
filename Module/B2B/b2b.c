@@ -386,6 +386,7 @@ static uint8_t HeartbeatSlot(B2BRole_t receiver)
 void B2B_Update(B2B_t *b2b, uint32_t now_ms)
 {
     if (!b2b || !b2b->bound) return;
+    uint8_t updated[B2B_ROLE_COUNT] = {0};
     for (uint8_t i = 0U; i < 2U; ++i)
     {
         const B2BRole_t sender = s_rx_in[b2b->config.role][i].sender;
@@ -410,6 +411,7 @@ void B2B_Update(B2B_t *b2b, uint32_t now_ms)
             if (fresh)
             {
                 ParseRxFrame(b2b, sender, slot, snap.data);
+                updated[sender] |= (uint8_t)(1U << slot);
                 b2b->rx_slot_last_ms[sender][slot] = snap.tick_ms;
                 ++b2b->rx_slot_count[sender][slot];
                 if (slot == HeartbeatSlot(b2b->config.role))
@@ -427,6 +429,19 @@ void B2B_Update(B2B_t *b2b, uint32_t now_ms)
         b2b->online[sender] = b2b->config.param.peer_timeout_ms > 0U &&
             (heartbeat || b2b->online[sender]) &&
             (age <= b2b->config.param.peer_timeout_ms || (heartbeat && age > UINT32_MAX / 2U));
+    }
+    if (b2b->config.role == B2B_ROLE_CHASSIS) {
+        const bool arm = b2b->online[B2B_ROLE_ARM];
+        const bool gimbal = b2b->online[B2B_ROLE_GIMBAL];
+        const B2BRole_t peer = arm == gimbal ? B2B_ROLE_CHASSIS :
+                               arm ? B2B_ROLE_ARM : B2B_ROLE_GIMBAL;
+        if (peer != b2b->active_peer) {
+            /* 切换时让状态和目标在同一轮发送，避免沿用探测帧的分频相位。 */
+            memset(b2b->tx_started, 0, sizeof b2b->tx_started);
+            b2b->peer_slots = 0U;
+            b2b->active_peer = peer;
+        }
+        b2b->peer_slots |= updated[peer];
     }
 }
 
@@ -460,11 +475,12 @@ void B2B_SendImu(B2B_t *b2b, const B2BImu_t *imu)
 {
     if (!b2b || !b2b->bound || !imu || b2b->config.role != B2B_ROLE_CHASSIS ||
         !b2b->config.param.imu_ms) return;
-    /* 独占两个 IMU slot，不读写 RobotTask 的 tx，也不再按毫秒二次限频。 */
+    const B2BRole_t peer = b2b->active_peer;
+    if (peer != B2B_ROLE_GIMBAL && peer != B2B_ROLE_ARM) return;
     uint8_t d[B2B_FRAME_SIZE];
     PackImu(imu, d);
-    Enqueue(b2b, BASE_C2G, 1U, d);
-    Enqueue(b2b, BASE_C2A, 3U, d);
+    if (peer == B2B_ROLE_GIMBAL) Enqueue(b2b, BASE_C2G, 1U, d);
+    else Enqueue(b2b, BASE_C2A, 3U, d);
 }
 
 static void SendTimestamp(B2B_t *b2b, uint8_t base_idx, uint8_t slot,
@@ -492,13 +508,23 @@ void B2B_Transmit(B2B_t *b2b, uint32_t now_ms)
     switch (b2b->config.role)
     {
     case B2B_ROLE_CHASSIS:
-        PackReferee(&tx->referee, d);
-        SendSlot(b2b, BASE_C2G, 0U, param->referee_ms, now_ms, d);
-        PackAngle(&tx->gimbal_target, d);
-        SendSlot(b2b, BASE_C2G, 2U, param->gimbal_target_ms, now_ms, d);
-        PackState(&tx->state, tx->timestamp_ms, d);
-        SendSlot(b2b, BASE_C2G, 3U, param->state_ms, now_ms, d);
-        SendTimestamp(b2b, BASE_C2G, 4U, param, now_ms, tx);
+        if (b2b->active_peer == B2B_ROLE_CHASSIS) {
+            const B2BState_t protect = {.state = B2B_STATE_PROTECT};
+            PackState(&protect, now_ms, d);
+            SendSlot(b2b, BASE_C2G, 3U, param->state_ms, now_ms, d);
+            SendSlot(b2b, BASE_C2A, 0U, param->state_ms, now_ms, d);
+            break;
+        }
+        if (b2b->active_peer == B2B_ROLE_GIMBAL) {
+            PackReferee(&tx->referee, d);
+            SendSlot(b2b, BASE_C2G, 0U, param->referee_ms, now_ms, d);
+            PackAngle(&tx->gimbal_target, d);
+            SendSlot(b2b, BASE_C2G, 2U, param->gimbal_target_ms, now_ms, d);
+            PackState(&tx->gimbal_state, tx->timestamp_ms, d);
+            SendSlot(b2b, BASE_C2G, 3U, param->state_ms, now_ms, d);
+            SendTimestamp(b2b, BASE_C2G, 4U, param, now_ms, tx);
+            break;
+        }
 
         /* 取矿标志/矿位已并入 state.flags，见 B2B_ARM_MINE_* */
         PackState(&tx->arm_state, tx->timestamp_ms, d);
