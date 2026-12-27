@@ -1,6 +1,12 @@
 #ifndef ARM_JOINTCTRL_H
 #define ARM_JOINTCTRL_H
 
+/* 使能许可只在退出保护时检查。还须通过参数、反馈和限位检查。 */
+#define ARM_YAW_ENABLE_ALLOWED    0U
+
+/* 无机械支撑时，普通保护只冻结已运行的抬升轴。断电、故障和急停需独立防坠。 */
+#define ARM_WAIST_DISABLE_ALLOWED 0U
+
 #include "arm.h"
 
 /*--------------------------------------控制--------------------------------------*/
@@ -17,6 +23,12 @@ void Arm_UpdateTarget(Arm_t *arm);
  * ENABLE 全部关节闭环，HOST 由 host.host_closed_loop_mask 决定，其他状态发零指令
  * 限位在上一层的目标更新里处理；误差不做最短路径折叠，控制输出写进各电机并发送 */
 void Arm_JointControl(Arm_t *arm);
+
+/* ArmTask 每周期调用一次，含保护态。 */
+void Arm_AuxControl(Arm_t *arm);
+/* 仅在 ArmTask 内调用。单位 rad，超限、未运行或保护态返回 false，保留原目标。 */
+bool Arm_SetWaistTargetRad(Arm_t *arm, float rad);
+bool Arm_SetYawTargetRad(Arm_t *arm, float rad);
 
 /* 遥控器通道归一化到 [-1, 1]，带死区；AUTO 模块也用它 */
 float Arm_RcAxis(int16_t channel);

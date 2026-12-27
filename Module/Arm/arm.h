@@ -124,7 +124,8 @@ typedef struct {
 /*--------------------------------------电机层--------------------------------------*/
 typedef struct {
     Motor_t *joint[ARM_MAX_JOINTS];        /* 下标即 ArmJoint_t，同一个 RM 电机组的电机不能重复发组指令 */
-    Motor_t *waist_motor;                  /* 腰部电机，可选，可为 NULL */
+    Motor_t *yaw_motor;                  /* 腰部电机，可选，可为 NULL */
+    Motor_t *waist_motor;                /* 支撑电机，可选，可为 NULL */
     Motor_t *tcp_motor;                    /* TCP（末端）电机，可选，可为 NULL */
 } ArmMotor_t;
 
@@ -246,11 +247,21 @@ typedef struct {
     ArmTrajParam_t traj;                    //轨迹规划参数
 } ArmParam_t;
 
+/* 辅助轴独立于七轴解算。角度采用驱动器原生坐标，和 multi_angle_rad 同零点、同方向。 */
+typedef struct {
+    float target_rad;          /* 首次退出保护后的固定目标，0 rad 也是合法目标 */
+    float min_rad, max_rad;    /* 实机允许范围，必须先标定且 min < max */
+    float speed_rad_s;         /* 正值。两轴目标斜坡限速，Waist 同时写入驱动速度上限 */
+    float kp, kd;              /* 仅 Yaw MIT 使用 */
+} ArmAuxParam_t;
+
 typedef struct {
     ArmPeriph_t periph;
     ArmMotor_t motor;
     ArmStateInit_t state;
     ArmParam_t param;
+    ArmAuxParam_t waist;
+    ArmAuxParam_t yaw;
 } ArmConfig_t;
 
 /*--------------------------------------观测--------------------------------------*/
@@ -484,8 +495,28 @@ typedef struct {
     float torque_cmd;           /* 本周期输出力矩 N*m，由发送层写入电机 */
 } ArmGripper_t;
 
+//---------------------------------------辅助轴(云台yaw电机和大臂支撑电机)--------------------------------------
+typedef enum {
+    ARM_AUX_IDLE,              /* 只查询反馈 */
+    ARM_AUX_WAIT_ENABLE,       /* 已发一次使能，等待新的使能反馈 */
+    ARM_AUX_RUNNING,
+    ARM_AUX_FAULT              /* 禁止自动重启，排查后重新进入保护再退出 */
+} ArmAuxState_t;
+
+typedef struct {
+    ArmAuxState_t state;
+    uint32_t enable_ms;
+    uint32_t last_query_ms;
+    float target_rad;          /* 目标值，运行中通过接口更新 */
+    float command_rad;         /* 当前发送值，保护时 Waist 保持该值 */
+} ArmAuxCtrl_t;
+
+//--------------------------------------机械臂--------------------------------------
+
 typedef struct {
     ArmConfig_t config;                         //初始化参数
+    ArmAuxCtrl_t waist;
+    ArmAuxCtrl_t yaw;
     ArmState_t state;                           //内部状态机
     ArmObserver_t observer;                     //观测
     ArmIkType_t ik_type;                        //IK：解析/数值

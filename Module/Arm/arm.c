@@ -607,4 +607,6 @@ void Arm_Run(Arm_t *arm)
     /*--------------------------------------控制与通信--------------------------------------*/
     Arm_UpdateTarget(arm);
     Arm_JointControl(arm);
+    /* 七轴保护分支会提前返回，辅助轴仍需独立处理反馈和抬升保持。 */
+    Arm_AuxControl(arm);
 }

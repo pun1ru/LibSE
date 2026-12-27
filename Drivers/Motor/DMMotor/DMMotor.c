@@ -41,6 +41,16 @@ static uint16_t DMMotor_ControlId(const DMMotor_t *motor)
     }
 }
 
+/* 达妙状态查询：固定标准帧 0x7FF，载荷使用基础 ID（低字节在前）。
+ * 不改变模式或目标。固件不支持查询时必须依靠主动反馈，禁止盲发位置帧。 */
+static void DMMotor_RequestFeedback(Motor_t *base)
+{
+    DMMotor_t *motor = (DMMotor_t *)base;
+    const uint16_t id = motor->motor_config.motor_id;
+    const uint8_t data[8] = {(uint8_t)id, (uint8_t)(id >> 8), 0xCCU};
+    DMMotor_SendFrame(motor, 0x7FFU, data);
+}
+
 static void DMMotor_SendEnable(Motor_t *base)
 {
     DMMotor_t *motor = (DMMotor_t *)base;
@@ -255,6 +265,7 @@ void DMMotor_Init(DMMotor_t *motor, BSP_CAN_Handle_t *can,
     motor->base.motorops.sendcommand = DMMotor_SendFromBase;
     motor->base.motorops.clearerror = DMMotor_SendClearError;
     motor->base.motorops.getfeedback = DMMotor_FeedbackFromBase;
+    motor->base.motorops.requestfeedback = DMMotor_RequestFeedback;
 }
 
 void DMMotor_SendCommand(DMMotor_t *motor)
