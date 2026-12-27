@@ -205,6 +205,36 @@ void DMMotor_Init(DMMotor_t *motor, BSP_CAN_Handle_t *can,
         saved_config.lsb.t_min = DM6006_T_MIN;
         saved_config.lsb.t_max = DM6006_T_MAX;
         break;
+    case DM_8009:
+        if (saved_config.lsb.p_max > saved_config.lsb.p_min) {
+            break;  /* 调用方已给出 LSB，不覆盖 */
+        }
+        saved_config.lsb.p_min = DM8009_P_MIN;
+        saved_config.lsb.p_max = DM8009_P_MAX;
+        saved_config.lsb.v_min = DM8009_V_MIN;
+        saved_config.lsb.v_max = DM8009_V_MAX;
+        saved_config.lsb.kp_min = DM8009_KP_MIN;
+        saved_config.lsb.kp_max = DM8009_KP_MAX;
+        saved_config.lsb.kd_min = DM8009_KD_MIN;
+        saved_config.lsb.kd_max = DM8009_KD_MAX;
+        saved_config.lsb.t_min = DM8009_T_MIN;
+        saved_config.lsb.t_max = DM8009_T_MAX;
+        break;
+    case DM_6248:
+        if (saved_config.lsb.p_max > saved_config.lsb.p_min) {
+            break;  /* 调用方已给出 LSB，不覆盖 */
+        }
+        saved_config.lsb.p_min = DM6248_P_MIN;
+        saved_config.lsb.p_max = DM6248_P_MAX;
+        saved_config.lsb.v_min = DM6248_V_MIN;
+        saved_config.lsb.v_max = DM6248_V_MAX;
+        saved_config.lsb.kp_min = DM6248_KP_MIN;
+        saved_config.lsb.kp_max = DM6248_KP_MAX;
+        saved_config.lsb.kd_min = DM6248_KD_MIN;
+        saved_config.lsb.kd_max = DM6248_KD_MAX;
+        saved_config.lsb.t_min = DM6248_T_MIN;
+        saved_config.lsb.t_max = DM6248_T_MAX;
+        break;
     default:
         return;
     }
@@ -213,6 +243,8 @@ void DMMotor_Init(DMMotor_t *motor, BSP_CAN_Handle_t *can,
     motor->motor_config = saved_config;
     float gear_ratio = saved_config.motor_type == DM_4310 ? DM4310_GEAR_RATIO :
                        saved_config.motor_type == DM_4340 ? DM4340_GEAR_RATIO :
+                       saved_config.motor_type == DM_8009 ? DM8009_GEAR_RATIO :
+                       saved_config.motor_type == DM_6248 ? DM6248_GEAR_RATIO :
                                                             DM6006_GEAR_RATIO;
     Motor_BaseInit(&motor->base, can, config->zero_point, config->inverse, gear_ratio);
     motor->base.motorcmd.control_mode = config->control_mode;

@@ -1071,6 +1071,19 @@ static void Arm_WriteJointCommand(const Arm_t *arm, uint8_t joint, bool active)
     }
 }
 
+static void Arm_SendZeroMotor(Motor_t *motor)
+{
+    if (motor == NULL || motor->motorops.sendcommand == NULL)
+    {
+        return;
+    }
+    /* 指令整体清零，只保留初始化时定下的控制模式 */
+    const ControlMode_t mode = motor->motorcmd.control_mode;
+    memset(&motor->motorcmd, 0, sizeof(motor->motorcmd));
+    motor->motorcmd.control_mode = mode;
+    motor->motorops.sendcommand(motor);
+}
+
 void Arm_SendZeroCommand(Arm_t *arm)
 {
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
@@ -1086,21 +1099,11 @@ void Arm_SendZeroCommand(Arm_t *arm)
             }
             continue;
         }
-        /* 指令整体清零，只保留初始化时定下的控制模式 */
-        ControlMode_t mode = motor->motorcmd.control_mode;
-
-        memset(&motor->motorcmd, 0, sizeof(motor->motorcmd));
-        motor->motorcmd.control_mode = mode;
-        motor->motorops.sendcommand(motor);
+        Arm_SendZeroMotor(motor);
     }
-    Motor_t *tcp = arm->config.motor.tcp_motor;
-    if (tcp != NULL && tcp->motorops.sendcommand != NULL)
-    {
-        ControlMode_t mode = tcp->motorcmd.control_mode;
-        memset(&tcp->motorcmd, 0, sizeof(tcp->motorcmd));
-        tcp->motorcmd.control_mode = mode;
-        tcp->motorops.sendcommand(tcp);
-    }
+    Arm_SendZeroMotor(arm->config.motor.tcp_motor);
+    /* 腰电机暂未接入 Arm 控制，保护态也持续发零力矩帧以便读取反馈 */
+    Arm_SendZeroMotor(arm->config.motor.waist_motor);
 }
 
 /* 夹爪 tcp_motor：指令整体清零后只写状态机算出的力矩（MIT 的 kp/kd 为 0，纯力矩）；保护态力矩为零 */
@@ -1149,6 +1152,8 @@ void Arm_SendJointCommand(Arm_t *arm)
         }
     }
     Arm_SendGripperCommand(arm);
+    /* 腰电机暂未接入控制，非保护态也只发零力矩帧保持反馈、不出力 */
+    Arm_SendZeroMotor(arm->config.motor.waist_motor);
 }
 
 void Arm_SendEnableCommand(Arm_t *arm)

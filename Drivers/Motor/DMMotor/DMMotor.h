@@ -24,7 +24,8 @@ typedef enum{
     DM_4310,
     DM_4340,
     DM_6006,
-    DM_8009
+    DM_8009,
+    DM_6248     /* 达妙 J6248P */
 }MotorType_t;
 typedef struct {
     MotorType_t motor_type;
@@ -52,6 +53,9 @@ void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8], uint32_t rec_id);
 #define DM6006_GEAR_RATIO 6.0f
 /* 老工程 engineer26orangemaster 的 MOTORDM4340_Reductionratio = 40 */
 #define DM4340_GEAR_RATIO 40.0f
+/* J8009P/J6248P 减速比暂定，实机按电机上位机确认后修改 */
+#define DM8009_GEAR_RATIO 9.0f
+#define DM6248_GEAR_RATIO 48.0f
 
 #define DM4310_P_MIN -3.14159f
 #define DM4310_P_MAX 3.14159f
@@ -92,5 +96,29 @@ void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8], uint32_t rec_id);
 #define DM6006_KD_MAX 5.0f
 #define DM6006_T_MIN -12.0f
 #define DM6006_T_MAX 12.0f
+
+/* J8009P / J6248P 的 LSB，按电机调试工具当前实测配置同步（每组电机各自参数在 App/Init/motor_init.c 显式给出） */
+#define DM8009_P_MIN -3.14159f
+#define DM8009_P_MAX 3.14159f
+#define DM8009_V_MIN -45.0f
+#define DM8009_V_MAX 45.0f
+#define DM8009_KP_MIN 0.0f
+#define DM8009_KP_MAX 500.0f
+#define DM8009_KD_MIN 0.0f
+#define DM8009_KD_MAX 5.0f
+#define DM8009_T_MIN -54.0f
+#define DM8009_T_MAX 54.0f
+
+/* DM-J6248P-2EC：调试工具配置为位置速度模式，PMAX 3.14159 / VMAX 20 / TMAX 120 */
+#define DM6248_P_MIN -3.14159f
+#define DM6248_P_MAX 3.14159f
+#define DM6248_V_MIN -20.0f
+#define DM6248_V_MAX 20.0f
+#define DM6248_KP_MIN 0.0f
+#define DM6248_KP_MAX 500.0f
+#define DM6248_KD_MIN 0.0f
+#define DM6248_KD_MAX 5.0f
+#define DM6248_T_MIN -120.0f
+#define DM6248_T_MAX 120.0f
 
 #endif
