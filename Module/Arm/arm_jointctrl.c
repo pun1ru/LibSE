@@ -5,6 +5,8 @@
 #include <string.h>
 
 #include "algorism.h"
+#include "bsp_critical.h"
+#include "bsp_timer.h"
 #include "arm_auto.h"
 #include "arm_ik.h"
 #include "arm_kinematics.h"
@@ -1102,8 +1104,6 @@ void Arm_SendZeroCommand(Arm_t *arm)
         Arm_SendZeroMotor(motor);
     }
     Arm_SendZeroMotor(arm->config.motor.tcp_motor);
-    /* 腰电机暂未接入 Arm 控制，保护态也持续发零力矩帧以便读取反馈 */
-    Arm_SendZeroMotor(arm->config.motor.waist_motor);
 }
 
 /* 夹爪 tcp_motor：指令整体清零后只写状态机算出的力矩（MIT 的 kp/kd 为 0，纯力矩）；保护态力矩为零 */
@@ -1152,25 +1152,179 @@ void Arm_SendJointCommand(Arm_t *arm)
         }
     }
     Arm_SendGripperCommand(arm);
-    /* 腰电机暂未接入控制，非保护态也只发零力矩帧保持反馈、不出力 */
-    Arm_SendZeroMotor(arm->config.motor.waist_motor);
+}
+/* 单个电机使能 */
+static void Arm_EnableMotor(Motor_t *motor)
+{
+    if (motor != NULL && motor->motorops.enable != NULL)
+    {
+        motor->motorops.enable(motor);
+    }
+}
+
+/* 单个电机失能 */
+static void Arm_DisableMotor(Motor_t *motor)
+{
+    if (motor != NULL && motor->motorops.disable != NULL)
+    {
+        motor->motorops.disable(motor);
+    }
+}
+
+/* 下列范围对应本工程 s_lsbWaist / s_lsbYaw，修改驱动量程时同步核对。
+ * 实际机械限位由板级参数进一步收窄，不能把协议量程当作可运动范围。 */
+static bool Arm_AuxInRange(const ArmAuxParam_t *p, float rad)
+{
+    return isfinite(rad) && p->min_rad >= -3.14159f && p->max_rad <= 3.14159f &&
+           p->min_rad < p->max_rad && rad >= p->min_rad && rad <= p->max_rad;
+}
+
+bool Arm_SetWaistTargetRad(Arm_t *arm, float rad)
+{
+    if (arm == NULL || arm->state == ARM_PROTECTED || arm->waist.state != ARM_AUX_RUNNING ||
+        !Arm_AuxInRange(&arm->config.waist, rad))
+        return false;
+    arm->waist.target_rad = rad;
+    return true;
+}
+
+bool Arm_SetYawTargetRad(Arm_t *arm, float rad)
+{
+    if (arm == NULL || arm->state == ARM_PROTECTED || arm->yaw.state != ARM_AUX_RUNNING ||
+        !Arm_AuxInRange(&arm->config.yaw, rad))
+        return false;
+    arm->yaw.target_rad = rad;
+    return true;
+}
+
+/* CAN 中断会异步更新反馈。临界区只复制状态，不在其中发送 CAN。 */
+static Feedback_t Arm_AuxFeedback(Motor_t *motor)
+{
+    Motor_UpdateFeedbackStatus(motor);
+    BSP_CRITICAL_ENTER();
+    Feedback_t fb = motor->feedback;
+    if (!motor->feedback_angle_valid)
+        fb.status = MOTOR_NO_FEEDBACK;
+    BSP_CRITICAL_EXIT();
+    return fb;
+}
+
+/* 仅在退出保护时尝试一次。若没有有效反馈，保持等待人工重新切换，不自动补使能。 */
+static void Arm_AuxStart(Motor_t *m, ArmAuxCtrl_t *ctrl, const ArmAuxParam_t *p,
+                         ControlMode_t mode)
+{
+    if (m == NULL || m->motorops.enable == NULL || m->motorops.sendcommand == NULL ||
+        m->motorcmd.control_mode != mode || !Arm_AuxInRange(p, p->target_rad) ||
+        !(p->speed_rad_s > 0.0f && p->speed_rad_s <= 20.0f))
+        return;
+    if (mode == MODE_MIT && !(p->kp > 0.0f && p->kp <= 500.0f && p->kd > 0.0f && p->kd <= 5.0f))
+        return;
+
+    const Feedback_t fb = Arm_AuxFeedback(m);
+    /* Waist 可能在保护态持续承重。退出保护时保持已锁存的角度，不重复使能。 */
+    if (ctrl->state == ARM_AUX_RUNNING)
+        return;
+    if (fb.status != MOTOR_DISABLED || !Arm_AuxInRange(p, fb.multi_angle_rad))
+        return;
+    ctrl->command_rad = fb.multi_angle_rad;
+    ctrl->target_rad = p->target_rad;
+    ctrl->enable_ms = BSP_Timer_GetTickMs();
+    ctrl->state = ARM_AUX_WAIT_ENABLE;
+    Arm_EnableMotor(m);
+}
+
+static void Arm_AuxStep(Motor_t *m, ArmAuxCtrl_t *ctrl, const ArmAuxParam_t *p,
+                        ControlMode_t mode, float dt, uint32_t now)
+{
+    if (m == NULL)
+        return;
+    const Feedback_t fb = Arm_AuxFeedback(m);
+    /* 未运动时每 20 ms 读一次状态，方便标定。timestamp 是回包计数，不是毫秒。 */
+    if (ctrl->state != ARM_AUX_RUNNING && m->motorops.requestfeedback != NULL &&
+        (uint32_t)(now - ctrl->last_query_ms) >= 20U)
+    {
+        ctrl->last_query_ms = now;
+        m->motorops.requestfeedback(m);
+    }
+    if (ctrl->state == ARM_AUX_WAIT_ENABLE)
+    {
+        /* 等待期间不重发使能；超时或异常都不能沿用旧目标。 */
+        if ((uint32_t)(now - ctrl->enable_ms) > MOTOR_FEEDBACK_TIMEOUT_MS ||
+            (fb.status != MOTOR_DISABLED && fb.status != MOTOR_ENABLED))
+        {
+            ctrl->state = ARM_AUX_FAULT;
+            if (mode == MODE_MIT)
+                Arm_DisableMotor(m);
+            return;
+        }
+        if (fb.status == MOTOR_DISABLED)
+            return;
+        ctrl->command_rad = fb.multi_angle_rad;
+        ctrl->state = ARM_AUX_RUNNING;
+    }
+    if (ctrl->state != ARM_AUX_RUNNING)
+        return;
+
+    /* 故障后停止更新目标，禁止来帧即重启。承重轴不能靠软件保证断电保持。 */
+    if (fb.status != MOTOR_ENABLED || !Arm_AuxInRange(p, fb.multi_angle_rad) ||
+        !Arm_AuxInRange(p, ctrl->target_rad) || !(dt > 0.0f && isfinite(dt)))
+    {
+        ctrl->state = ARM_AUX_FAULT;
+        if (mode == MODE_MIT)
+            Arm_DisableMotor(m);
+        return;
+    }
+
+    /* 两轴从当前角度限速逼近目标。到位后继续发送同一位置，不用反馈覆盖目标。 */
+    const float step = p->speed_rad_s * dt;
+    const float err = ctrl->target_rad - ctrl->command_rad;
+    ctrl->command_rad += fminf(step, fmaxf(-step, err));
+    MotorCmd_t cmd = {.control_mode = mode, .position = ctrl->command_rad};
+    if (mode == MODE_POSITION)
+    {
+        cmd.velocity = p->speed_rad_s; /* Waist 的第二个 float 为速度上限 */
+    }
+    else
+    {
+        /* Yaw MIT 位置保持：速度参考、前馈力矩均为 0，使用配置的刚度与阻尼。 */
+        cmd.kp = p->kp;
+        cmd.kd = p->kd;
+    }
+    m->motorcmd = cmd;
+    m->motorops.sendcommand(m);
+}
+
+void Arm_AuxControl(Arm_t *arm)//控制支撑和腰部电机的运动，支撑电机使用位置模式，腰部电机使用MIT模式
+{
+    const uint32_t now = BSP_Timer_GetTickMs();
+    const float dt = arm->config.param.traj.cycle_s;
+    Arm_AuxStep(arm->config.motor.waist_motor, &arm->waist, &arm->config.waist,
+                MODE_POSITION, dt, now);
+    Arm_AuxStep(arm->config.motor.yaw_motor, &arm->yaw, &arm->config.yaw,
+                MODE_MIT, dt, now);
 }
 
 void Arm_SendEnableCommand(Arm_t *arm)
 {
+    /* 七轴机械臂 */
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
-        Motor_t *motor = arm->config.motor.joint[i];
-
-        if (motor->motorops.enable != NULL)
-        {
-            motor->motorops.enable(motor);
-        }
+        Arm_EnableMotor(arm->config.motor.joint[i]);
     }
-    Motor_t *tcp = arm->config.motor.tcp_motor;
-    if (tcp != NULL && tcp->motorops.enable != NULL)
+
+    /* 夹爪 */
+    Arm_EnableMotor(arm->config.motor.tcp_motor);
+
+    /* 腰部 Yaw */
+    if (ARM_YAW_ENABLE_ALLOWED)
     {
-        tcp->motorops.enable(tcp);
+        Arm_AuxStart(arm->config.motor.yaw_motor, &arm->yaw, &arm->config.yaw, MODE_MIT);
+    }
+
+    /* 大臂抬升 */
+    if (ARM_WAIST_ENABLE_ALLOWED)
+    {
+        Arm_AuxStart(arm->config.motor.waist_motor, &arm->waist, &arm->config.waist, MODE_POSITION);
     }
 }
 
@@ -1178,16 +1332,37 @@ void Arm_SendDisableCommand(Arm_t *arm)
 {
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
-        Motor_t *motor = arm->config.motor.joint[i];
-
-        if (motor != NULL && motor->motorops.disable != NULL)
-        {
-            motor->motorops.disable(motor);
-        }
+        Arm_DisableMotor(arm->config.motor.joint[i]);
     }
-    Motor_t *tcp = arm->config.motor.tcp_motor;
-    if (tcp != NULL && tcp->motorops.disable != NULL)
+
+    /* 夹爪 */
+    Arm_DisableMotor(arm->config.motor.tcp_motor);
+
+    /* 进入保护后停止 Yaw 周期输出，防止覆盖失能帧。 */
+    arm->yaw.state = ARM_AUX_IDLE;
+    Arm_DisableMotor(arm->config.motor.yaw_motor);
+
+    Motor_t *waist = arm->config.motor.waist_motor;
+    if (ARM_WAIST_DISABLE_ALLOWED)
     {
-        tcp->motorops.disable(tcp);
+        arm->waist.state = ARM_AUX_IDLE;
+        Arm_DisableMotor(waist);
+    }
+    else if (arm->waist.state == ARM_AUX_RUNNING && waist != NULL)
+    {
+        /* 保护沿只锁存一次实际角度，取消未完成的运动；普通保护期间继续承重。 */
+        const Feedback_t fb = Arm_AuxFeedback(waist);
+        if (fb.status == MOTOR_ENABLED && Arm_AuxInRange(&arm->config.waist, fb.multi_angle_rad))
+        {
+            arm->waist.command_rad = fb.multi_angle_rad;
+            arm->waist.target_rad = fb.multi_angle_rad;
+        }
+        else
+            arm->waist.state = ARM_AUX_FAULT;
+    }
+    else
+    {
+        /* 保护期间不启动尚未确认使能的轴。 */
+        arm->waist.state = ARM_AUX_IDLE;
     }
 }
