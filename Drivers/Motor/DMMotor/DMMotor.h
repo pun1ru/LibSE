@@ -109,9 +109,9 @@ void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8], uint32_t rec_id);
 #define DM8009_T_MIN -54.0f
 #define DM8009_T_MAX 54.0f
 
-/* DM-J6248P-2EC：调试工具配置为位置速度模式，PMAX 3.14159 / VMAX 20 / TMAX 120 */
-#define DM6248_P_MIN -3.14159f
-#define DM6248_P_MAX 3.14159f
+/* DM-J6248P-2EC：调试工具配置为位置速度模式，PMAX 12.5536 / VMAX 20 / TMAX 120 */
+#define DM6248_P_MIN -12.5536f
+#define DM6248_P_MAX 12.5536f
 #define DM6248_V_MIN -20.0f
 #define DM6248_V_MAX 20.0f
 #define DM6248_KP_MIN 0.0f

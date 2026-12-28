@@ -17,6 +17,12 @@ static void Arm_UpdateMultiTurnLimit(const Arm_t *arm, uint8_t joint,
                                      ArmJointCtrl_t *ctrl)
 {
     const ArmJointLimit_t *limit = &arm->config.param.limit[joint];
+    if (limit->angle_mode == ARM_ANGLE_PHYSICAL || limit->fixed_multi_limits)
+    {
+        ctrl->limit_min_deg = limit->min_deg;
+        ctrl->limit_max_deg = limit->max_deg;
+        return;
+    }
     const float current_abs_deg = arm->observer.joint_abs_deg[joint];
     const float current_multi_deg = arm->observer.joint_deg[joint];
 
@@ -25,10 +31,37 @@ static void Arm_UpdateMultiTurnLimit(const Arm_t *arm, uint8_t joint,
 }
 
 /*--------------------------------------控制--------------------------------------*/
-/* 总力矩限幅：PID 与重力前馈各自限幅后相加，最终和再统一截到这里
- * total_output_max 未填或非正时最终输出为 0，避免没有配置却把不受限的力矩发出去 */
-static float Arm_LimitTotalTorque(const Arm_t *arm, uint8_t joint, float torque)
+/* 与位置环并联，只对超出阈值的速度分量制动。反馈和力矩均按电机方向折算。 */
+static float Arm_SpeedBrake(Arm_t *arm, uint8_t joint)
 {
+    PIDStruct *pid = &arm->joint_ctrl[joint].speed_limit_pid;
+    const float vmax = arm->config.param.limit[joint].max_vel_dps;
+    const float omega = arm->observer.motor_omega_dps[joint];
+    if (!(vmax > 0.0f) || !(pid->output_max > 0.0f) || !isfinite(omega) || fabsf(omega) <= vmax)
+    {
+        PIDReset(pid);
+        return 0.0f;
+    }
+
+    const float error = (omega > 0.0f ? vmax : -vmax) - omega;
+    if (pid->cur_error * error < 0.0f)
+    {
+        PIDReset(pid); /* 相邻采样直接跨过整个速度区间时不继承反向积分 */
+    }
+    const float brake = PIDUpdate(pid, error);
+    /* 回落阶段的微分项可能反号，禁止制动环助推。 */
+    if (!isfinite(brake) || brake * omega > 0.0f)
+    {
+        PIDReset(pid);
+        return 0.0f;
+    }
+    return brake;
+}
+
+/* PID、前馈和超速制动力矩合并后统一限幅。 */
+static float Arm_LimitTotalTorque(Arm_t *arm, uint8_t joint, float torque)
+{
+    torque += Arm_SpeedBrake(arm, joint);
     const float limit = arm->config.param.gain[joint].total_output_max;
 
     if (!(limit > 0.0f) || !((torque - torque) == 0.0f))
@@ -196,7 +229,7 @@ void Arm_ForceTestUpdate(Arm_t *arm)
 
 /* 进使能态的第一次控制前调用：锁存当前圈的多圈限位，再把目标对齐当前多圈关节角，PID 清零
  * 本次使能期间一直使用这组限位，跨圈后也不会重新映射到另一圈
- * 观测角在限位内时目标就等于观测角；不在限位内时截到最近边界 */
+ * 即使越过软件限位，初始指令也从实测角起步，后续目标仍受限位和限速约束 */
 void Arm_AlignJointTarget(Arm_t *arm)
 {
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
@@ -204,9 +237,7 @@ void Arm_AlignJointTarget(Arm_t *arm)
         ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
         Arm_UpdateMultiTurnLimit(arm, i, ctrl);
-        ctrl->target_deg = DoubleEdgeLimiter(arm->observer.joint_deg[i],
-                                             ctrl->limit_min_deg,
-                                             ctrl->limit_max_deg);
+        ctrl->target_deg = arm->observer.joint_deg[i];
         ctrl->target_cmd_deg = ctrl->target_deg;
         ctrl->output = 0.0f;
         PIDReset(&ctrl->pid);
@@ -221,9 +252,7 @@ void Arm_AlignHostTarget(Arm_t *arm)
         ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
 
         Arm_UpdateMultiTurnLimit(arm, i, ctrl);
-        ctrl->target_deg = DoubleEdgeLimiter(arm->observer.joint_deg[i],
-                                             ctrl->limit_min_deg,
-                                             ctrl->limit_max_deg);
+        ctrl->target_deg = arm->observer.joint_deg[i];
         ctrl->target_cmd_deg = ctrl->target_deg;
         ctrl->output = 0.0f;
         PIDReset(&ctrl->pid);
@@ -397,8 +426,10 @@ static void Arm_UpdateSpdTestTarget(Arm_t *arm)
         {
             st->hold_mask &= (uint8_t)~bit;
             st->speed_mask = bit;
-            ctrl->speed_target_dps = (dir > 0 ? 1.0f : -1.0f) *
-                                     fabsf(arm->config.param.speed_target_dps[joint]);
+            const float vmax = arm->config.param.limit[joint].max_vel_dps;
+            const float requested = fabsf(arm->config.param.speed_target_dps[joint]);
+            const float speed = (vmax > 0.0f && requested > vmax) ? vmax : requested;
+            ctrl->speed_target_dps = dir > 0 ? speed : -speed;
         }
         else if (blocked)
         {
@@ -952,18 +983,23 @@ void Arm_JointControl(Arm_t *arm)
         Motor_t *motor = arm->config.motor.joint[i];
         const float observed_deg = arm->observer.motor_deg[i];
         const bool position_mode = motor->motorcmd.control_mode == MODE_POSITION;
+        if (position_mode)
+        {
+            PIDReset(&ctrl->speed_limit_pid);
+        }
 #if ARM_AUTO1_GRAVITY_ONLY
         if (arm->state == ARM_AUTO1)
         {
             PIDReset(&ctrl->pid);
             PIDReset(&ctrl->spd_pid);
             ctrl->output = 0.0f;
-#if ARM_GRAVITY_OUTPUT
             if (!position_mode)
             {
-                ctrl->output = Arm_LimitTotalTorque(arm, i, Arm_AddGravity(arm, i, 0.0f));
-            }
+#if ARM_GRAVITY_OUTPUT
+                ctrl->output = Arm_AddGravity(arm, i, 0.0f);
 #endif
+                ctrl->output = Arm_LimitTotalTorque(arm, i, ctrl->output);
+            }
             continue;
         }
 #endif
@@ -1088,6 +1124,7 @@ void Arm_SendZeroCommand(Arm_t *arm)
 {
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
+        PIDReset(&arm->joint_ctrl[i].speed_limit_pid);
         Motor_t *motor = arm->config.motor.joint[i];
         if (motor->motorcmd.control_mode == MODE_POSITION)
         {
@@ -1102,8 +1139,87 @@ void Arm_SendZeroCommand(Arm_t *arm)
         Arm_SendZeroMotor(motor);
     }
     Arm_SendZeroMotor(arm->config.motor.tcp_motor);
-    /* 腰电机暂未接入 Arm 控制，保护态也持续发零力矩帧以便读取反馈 */
-    Arm_SendZeroMotor(arm->config.motor.waist_motor);
+}
+
+/* 腰电机：参考 gimbal 拨盘 Task_Stir 的位置速度模式逻辑。
+ * 控制计算每周期做，位置速度命令 100Hz；
+ * 所有非保护状态下发目标位置（rad）和限速（rad/s），首次使能发 enable；
+ * 进入保护或配置无效时 disable+clearerror，之后 100Hz 发 position=0/velocity=0 取反馈。 */
+void Arm_WaistControl(Arm_t *arm)
+{
+    Motor_t *waist = arm->config.motor.waist_motor;
+    if (waist == NULL || waist->motorops.sendcommand == NULL)
+    {
+        return;
+    }
+    ArmWaistCtrl_t *wc = &arm->waist_ctrl;
+    uint32_t cycle_ms = (uint32_t)(arm->config.param.traj.cycle_s * 1000.0f + 0.5f);
+    if (cycle_ms == 0U)
+    {
+        cycle_ms = 2U;
+    }
+    wc->elapsed_ms += cycle_ms;
+
+    const ArmWaistParam_t *param = &arm->config.param.waist;
+    const bool active = (arm->state != ARM_PROTECTED) &&
+                        waist->motorcmd.control_mode == MODE_POSITION &&
+                        isfinite(param->target_deg) && isfinite(param->speed_dps) &&
+                        param->speed_dps > 0.0f;
+    if (active)
+    {
+        if (!wc->driving)
+        {
+            if (waist->motorops.enable != NULL)
+            {
+                waist->motorops.enable(waist);
+            }
+            wc->driving = 1U;
+            wc->elapsed_ms = 0U;
+        }
+        else if (wc->elapsed_ms < 10U)
+        {
+            return;
+        }
+        if (waist->feedback.status == MOTOR_DISABLED && waist->motorops.enable != NULL)
+        {
+            waist->motorops.enable(waist);
+        }
+        const ControlMode_t mode = waist->motorcmd.control_mode;
+        memset(&waist->motorcmd, 0, sizeof(waist->motorcmd));
+        waist->motorcmd.control_mode = mode;
+        waist->motorcmd.position =
+            Motor_Direction(waist) * param->target_deg * MOTOR_DEG_TO_RAD;
+        waist->motorcmd.velocity = fabsf(param->speed_dps) * MOTOR_DEG_TO_RAD;
+        waist->motorops.sendcommand(waist);
+        wc->elapsed_ms = 0U;
+    }
+    else
+    {
+        if (wc->driving)
+        {
+            if (waist->motorops.disable != NULL)
+            {
+                waist->motorops.disable(waist);
+            }
+            if (waist->motorops.clearerror != NULL)
+            {
+                waist->motorops.clearerror(waist);
+            }
+            wc->driving = 0U;
+            wc->elapsed_ms = 0U;
+        }
+        if (wc->elapsed_ms < 10U)
+        {
+            return;
+        }
+        const ControlMode_t mode = waist->motorcmd.control_mode;
+        memset(&waist->motorcmd, 0, sizeof(waist->motorcmd));
+        waist->motorcmd.control_mode = mode;
+        waist->motorcmd.position = 0.0f;
+        waist->motorcmd.velocity = 0.0f;
+        waist->motorops.sendcommand(waist);
+        wc->elapsed_ms = 0U;
+    }
 }
 
 /* 夹爪 tcp_motor：指令整体清零后只写状态机算出的力矩（MIT 的 kp/kd 为 0，纯力矩）；保护态力矩为零 */
@@ -1119,9 +1235,16 @@ static void Arm_SendGripperCommand(Arm_t *arm)
 
     memset(&tcp->motorcmd, 0, sizeof(tcp->motorcmd));
     tcp->motorcmd.control_mode = mode;
-    if (arm->state != ARM_PROTECTED && (mode == MODE_MIT || mode == MODE_TORQUE))
+    if (arm->state != ARM_PROTECTED)
     {
-        tcp->motorcmd.torque = arm->gripper.torque_cmd;
+        if (tcp->feedback.status == MOTOR_DISABLED && tcp->motorops.enable != NULL)
+        {
+            tcp->motorops.enable(tcp);
+        }
+        if (mode == MODE_MIT || mode == MODE_TORQUE)
+        {
+            tcp->motorcmd.torque = arm->gripper.torque_cmd;
+        }
     }
     tcp->motorops.sendcommand(tcp);
 }
@@ -1148,12 +1271,15 @@ void Arm_SendJointCommand(Arm_t *arm)
 
         if (motor != NULL)
         {
+            /* 使能帧在状态边沿只发一次，若被 CAN 发送挤掉会永久失能；持续失能时补发使能 */
+            if (motor->feedback.status == MOTOR_DISABLED && motor->motorops.enable != NULL)
+            {
+                motor->motorops.enable(motor);
+            }
             motor->motorops.sendcommand(motor);
         }
     }
     Arm_SendGripperCommand(arm);
-    /* 腰电机暂未接入控制，非保护态也只发零力矩帧保持反馈、不出力 */
-    Arm_SendZeroMotor(arm->config.motor.waist_motor);
 }
 
 void Arm_SendEnableCommand(Arm_t *arm)

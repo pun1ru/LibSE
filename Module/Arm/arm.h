@@ -59,8 +59,12 @@ typedef enum {
     ARM_FORCE_TEST,     //力矩测试模式 关节开环，CH1/CH2/CH3 控制 TCP 系 X/Y/Z 轴输出力矩
     ARM_AUTO1,          //auto 调试 1（目前行为同 ARM_ENABLE：重力补偿+对齐当前关节角，待填具体逻辑）
     ARM_AUTO2,          //auto 调试 2（同上）
-    ARM_AUTO3           //auto 调试 3（同上）
+    ARM_AUTO3,          //auto 调试 3（同上）
+    ARM_PRE_ENABLE      //预使能：先把腰电机控制到目标角度，误差小于 ARM_WAIST_ARRIVE_DEG 后自动进入 ARM_ENABLE
 } ArmState_t;
+
+/* pre_enable -> enable 的腰电机角度误差门限（deg） */
+#define ARM_WAIST_ARRIVE_DEG           3.0f
 
 //遥控器要改成归一化 待办
 #define ARM_TEST_CH1_DEADBAND             20
@@ -135,11 +139,17 @@ typedef struct {
 } ArmStateInit_t;
 
 /*--------------------------------------参数层--------------------------------------*/
-//单圈下的绝对限幅
+typedef enum {
+    ARM_ANGLE_MULTI_TURN = 0, /* 未指定时兼容旧工程 */
+    ARM_ANGLE_PHYSICAL        /* 用小于一圈的机械区间唯一解析 */
+} ArmAngleMode_t;
+
 typedef struct {
     float min_deg;
     float max_deg;
-    float max_vel_dps;      /* 关节目标指令最大角速度（deg/s）；<= 0 表示不限速 */
+    float max_vel_dps;      /* 目标变化率上限及电机超速制动阈值（deg/s）；<= 0 表示不限速 */
+    ArmAngleMode_t angle_mode;
+    bool fixed_multi_limits;    /* 多圈模式使用固定限位，不随使能位置移圈 */
 } ArmJointLimit_t;
 
 typedef struct {
@@ -198,6 +208,13 @@ typedef struct {
 
 
 /* 夹爪参数（tcp_motor），力矩口径 N*m，在 module_init.c 里配置；结构体整体清零时各时间为 0，状态机不会动作 */
+/* 腰电机（waist_motor，位置速度模式）：pre_enable 阶段运动到 target_deg，
+ * 到位后进入 enable 并继续保持同一目标 */
+typedef struct {
+    float target_deg;           /* 目标角度，deg（电机原生角度坐标） */
+    float speed_dps;            /* 位置速度模式速度上限，deg/s */
+} ArmWaistParam_t;
+
 typedef struct {
     float grasp_torque_nm;      /* 抓取中目标力矩（正） */
     float hold_torque_nm;       /* 抓取成功后的保持力矩（正） */
@@ -232,11 +249,14 @@ typedef struct {
     uint16_t zero_point[ARM_MAX_JOINTS];    //软件零点
     int8_t direction[ARM_MAX_JOINTS];       //direction 定义的关节正方向和编码器计数方向的关系
     ArmJointLimit_t limit[ARM_MAX_JOINTS];  //单圈绝对限位
+    ArmJointGain_t speed_limit_gain[ARM_MAX_JOINTS]; /* 超速制动 PID，最终限幅仍取 gain */
     ArmJointGain_t speed_gain[ARM_MAX_JOINTS]; //速度环pid参数，deg/s -> N*m；total_output_max 不使用，总限幅仍取 gain[].total_output_max
     float speed_target_dps[ARM_MAX_JOINTS]; //ARM_SPD_TEST 匀速目标幅值 deg/s，方向由 CH1 正负决定
     ArmJointGain_t gain[ARM_MAX_JOINTS];    //pid参数
     ArmFrictionParam_t friction;            //摩擦补偿参数
     ArmGripperParam_t gripper;              //夹爪状态机参数
+    ArmWaistParam_t waist;                  //腰电机 pre_enable/保持目标
+    DH_Param_t waist_dh;                    //腰电机改进 DH 前置变换（θ = 腰观测角）
     float force_test_torque_nm;             //ARM_FORCE_TEST 单轴输出力矩幅值 N*m（X/Y/Z 共用），<=0 回退到 ARM_FORCE_TEST_TORQUE_NM
     ArmGravityParam_t gravity;              //重力补偿参数
     ArmAuto3Param_t auto3;                  //ARM_AUTO3 绕杆圆周参数
@@ -257,13 +277,15 @@ typedef struct {
 typedef struct {
     float motor_deg[ARM_MAX_JOINTS];                   /* 多圈电机角（差速前），方向已按 ArmParam_t.direction 折算，PID 反馈用 */
     float joint_deg[ARM_MAX_JOINTS];                   /* 多圈关节角，方向已按 ArmParam_t.direction 折算；差速腕下 J5 = 电机 J4 + 电机 J5 */
-    float joint_abs_deg[ARM_MAX_JOINTS];               /* 单圈绝对角，用于把绝对限位映射到当前圈 */
+    float joint_abs_deg[ARM_MAX_JOINTS];               /* 限位参考系角度；固定物理限位时等于 joint_deg */
     float end_to_base[4][4];                            /* DH 末端到基座的齐次变换，仅供底层 IK 换算 */
     float tcp_to_base[4][4];                            /* TCP 到基座的齐次变换*/
     float tcp_position_m[ARM_VECTOR_DIM];               /* TCP 在基座系下的位置 [x, y, z] */
     float tcp_euler_deg[ARM_VECTOR_DIM];                /* TCP 姿态 [roll, pitch, yaw]，Z-Y-X 顺序 */
     float motor_omega_dps[ARM_MAX_JOINTS];             /* 电机多圈角 10 周期差分后低通速度，deg/s，方向与 motor_deg 一致 */
     float joint_omega_dps[ARM_MAX_JOINTS];             /* 关节角速度，差速腕已按 J5 = J4 + J5 合成 */
+    float waist_deg;                                    /* 腰电机观测角，方向与 Motor_Direction 折算，DH 前置 θ */
+    uint8_t waist_valid;
 } ArmObserver_t;
 
 /*--------------------------------------控制层--------------------------------------*/
@@ -277,6 +299,7 @@ typedef struct {
     float limit_min_deg;    /* 进使能时锁存的多圈下限 */
     float limit_max_deg;    /* 进使能时锁存的多圈上限 */
     float output;           /* 角度环输出，力矩口径 N*m */
+    PIDStruct speed_limit_pid; /* 独立制动环，限速范围内清零 */
     PIDStruct spd_pid;      /* 速度环 PID 状态，仅 ARM_SPD_TEST 使用，deg/s -> N*m */
     float speed_target_dps; /* 速度环目标 deg/s（电机方向），非速度环关节为 0 */
     float target_cmd_deg;   /* 经单周期关节转速限制后真正下发到电机链路的目标角 */
@@ -471,6 +494,12 @@ typedef enum {
     ARM_GRIPPER_HELD            //抓取成功：保持抓取力矩
 } ArmGripperState_t;
 
+/* 腰电机位置速度模式发送状态（参考 gimbal 拨盘 Task_Stir）：100Hz 发帧，使能/失能清错只在边沿发一次 */
+typedef struct {
+    uint32_t elapsed_ms;
+    uint8_t driving;
+} ArmWaistCtrl_t;
+
 typedef struct {
     ArmGripperState_t state;
     uint8_t grasp_request;      /* 上层置位，Arm_GripperUpdate 消费 */
@@ -487,6 +516,9 @@ typedef struct {
 typedef struct {
     ArmConfig_t config;                         //初始化参数
     ArmState_t state;                           //内部状态机
+    uint8_t angle_invalid_mask;       /* bit i：反馈缺失、电机状态异常或角度非有限 */
+    bool protection_requested;
+    bool angle_rearm_required;
     ArmObserver_t observer;                     //观测
     ArmIkType_t ik_type;                        //IK：解析/数值
     IkTopology_t ik_topology;                   //构型
@@ -496,6 +528,7 @@ typedef struct {
     ArmFrictionState_t friction;
     ArmExtForceState_t ext_force;               //TCP 六维目标力 -> 关节力矩
     ArmGripper_t gripper;                       //夹爪状态机
+    ArmWaistCtrl_t waist_ctrl;                  //腰电机发送状态
     ArmOmegaDiffState_t omega_diff[ARM_MAX_JOINTS];
     ArmHost_t host;
     ArmTest_t test;

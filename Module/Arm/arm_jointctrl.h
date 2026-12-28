@@ -31,5 +31,7 @@ void Arm_SendJointCommand(Arm_t *arm);
 void Arm_SendEnableCommand(Arm_t *arm);
 /* 给每个提供失能操作的电机发一帧失能，没有失能实现的电机跳过 */
 void Arm_SendDisableCommand(Arm_t *arm);
+/* 腰电机：所有非保护状态下发目标位置+速度，保护时失能并发零位置速度取反馈 */
+void Arm_WaistControl(Arm_t *arm);
 
 #endif

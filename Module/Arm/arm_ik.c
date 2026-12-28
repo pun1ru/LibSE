@@ -5,6 +5,7 @@
 
 #include "algorism.h"
 #include "arm_jointctrl.h"
+#include "arm_kinematics.h"
 #include "position_tran.h"
 
 #define ARM_IK_RAD_TO_DEG       (180.0f / 3.14159265358979323846f)
@@ -109,8 +110,7 @@ static void Arm_RecordAnalyticPoseError(Arm_t *arm,
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i) {
         q_deg[i] = arm->joint_ctrl[i].target_deg;
     }
-    DH_ForwardKinematics(arm->config.param.dh, q_deg, arm->config.param.joint_count,
-                         current);
+    Arm_ForwardKinematicsJoints(arm, q_deg, current);
     for (uint8_t i = 0U; i < 3U; ++i) {
         const float delta = current[i][3] - target[i][3];
 

@@ -80,7 +80,7 @@ static void ReadRemote(ArmStateMachine_t *sm, ArmCmdMail_t *mail)
         }
         else
         {
-            mail->state = ARM_ENABLE;
+            mail->state = ARM_PRE_ENABLE;
         }
         return;
     }
@@ -115,7 +115,7 @@ static void ReadRemote(ArmStateMachine_t *sm, ArmCmdMail_t *mail)
     }
     else
     {
-        mail->state = command.switch_right == DT7_RC_SW_MID ? ARM_ENABLE : ARM_PROTECTED;
+        mail->state = command.switch_right == DT7_RC_SW_MID ? ARM_PRE_ENABLE : ARM_PROTECTED;
     }
 }
 
@@ -145,6 +145,9 @@ void ArmState_Apply(ArmStateMachine_t *sm, Arm_t *arm)
     ArmCmdMail_t mail;
     const bool received = xQueuePeek(sm->config.queue, &mail, 0U) == pdPASS;
     const uint32_t now = BSP_Timer_GetTickMs();
+    /* Only a fresh explicit local protection request can rearm after an angle fault. */
+    arm->protection_requested = !sm->config.link && received && mail.online &&
+        now - mail.publish_ms <= sm->config.cmd_timeout_ms && mail.state == ARM_PROTECTED;
     if (!received || now - mail.publish_ms > sm->config.cmd_timeout_ms) {
         sm->adapter.valid = false;
         sm->adapter.pose = 0U;

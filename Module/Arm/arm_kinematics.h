@@ -10,6 +10,12 @@ bool Arm_CalibrateZero(Arm_t *arm);
 void Arm_UpdateJointAngle(Arm_t *arm);
 /* 关节目标 -> 电机目标，Arm_UpdateJointAngle 的反向（差速腕：电机 J5 = 关节 J5 - 关节 J4） */
 void Arm_JointTargetToMotor(Arm_t *arm);
+/* 腰电机 DH 前置变换（q 取腰观测角）；未收到腰反馈时用 0 */
+void Arm_WaistTransform(const Arm_t *arm, float T[4][4]);
+/* 腰前置变换 * 7 轴 DH 正运动学，输出末端到基座变换 */
+void Arm_ForwardKinematicsJoints(const Arm_t *arm, const float *q_deg, float T[4][4]);
+/* 腰前置变换 * 7 轴逐关节 DH 坐标系（frames[k] = 基座到第 k 个末端坐标系） */
+void Arm_DhFrames(const Arm_t *arm, const float *q_deg, float (*frames)[4][4]);
 /* 关节角 -> 末端到基座的齐次变换，DH 正运动学 */
 void Arm_ForwardKinematics(Arm_t *arm);
 /* DH 末端/TCP 到基座的变换 -> 三维坐标与欧拉角 */

@@ -49,7 +49,7 @@ static inline void RowMulDA(const float row[4], const float A[4][4], float out[4
 }
 
 /* 准备静态工作区：每行 DH 的变换 A[k]，以及 T 第 3 行的前缀积 */
-static void PrepareChain(const DH_Param_t *dh, uint8_t n, const float *q_deg)
+static void PrepareChain(const DH_Param_t *dh, uint8_t n, const float *q_deg, const float *base_z)
 {
     static const float z_row[4] = {0.0f, 0.0f, 1.0f, 0.0f};
 
@@ -57,7 +57,7 @@ static void PrepareChain(const DH_Param_t *dh, uint8_t n, const float *q_deg)
     {
         DH_Transform(&dh[k], q_deg[k], s_A[k]);
     }
-    memcpy(s_row2[0], z_row, sizeof(z_row));
+    memcpy(s_row2[0], base_z ? base_z : z_row, sizeof(z_row));
     for (uint8_t k = 0U; k < n; ++k)
     {
         RowMulMat(s_row2[k], s_A[k], s_row2[k + 1U]);
@@ -74,7 +74,7 @@ void ArmDynamics_GravityTorquePi(const DH_Param_t *dh, uint8_t n, const float *q
     {
         return;
     }
-    PrepareChain(dh, n, q_deg);
+    PrepareChain(dh, n, q_deg, NULL);
     for (uint8_t j = 0U; j < n; ++j)
     {
         float sum = 0.0f;
@@ -95,8 +95,8 @@ void ArmDynamics_GravityTorquePi(const DH_Param_t *dh, uint8_t n, const float *q
     }
 }
 
-void ArmDynamics_GravityTorqueBeta(const DH_Param_t *dh, uint8_t n, const float *q_deg, const float *beta,
-                                   float g, float *tau)
+static void GravityBeta(const DH_Param_t *dh, uint8_t n, const float *q_deg, const float *beta,
+                        float g, float *tau, const float *base_z, const ArmGravityParam_t *payload)
 {
     float v[4];
     float w[4];
@@ -105,7 +105,8 @@ void ArmDynamics_GravityTorqueBeta(const DH_Param_t *dh, uint8_t n, const float 
     {
         return;
     }
-    PrepareChain(dh, n, q_deg);
+    PrepareChain(dh, n, q_deg, base_z);
+    const uint8_t first = base_z ? 0U : 1U;
     for (uint8_t j = 0U; j < n; ++j)
     {
         float sum = 0.0f;
@@ -118,14 +119,47 @@ void ArmDynamics_GravityTorqueBeta(const DH_Param_t *dh, uint8_t n, const float 
                 RowMulMat(v, s_A[i], w);
                 memcpy(v, w, sizeof(v));
             }
-            /* beta 只含连杆 1..n-1（连杆 0 的参数不进回归），每连杆 2 个：hx、hy */
-            if (i >= 1U)
+            /* 竖直首轴省略 J0；腰部前置模型从 J0 开始。 */
+            if (i >= first)
             {
-                sum += v[0] * beta[2U * (i - 1U)] + v[1] * beta[2U * (i - 1U) + 1U];
+                sum += v[0] * beta[2U * (i - first)] + v[1] * beta[2U * (i - first) + 1U];
             }
+        }
+        /* v 已递推至末端，使用同一腰部坐标系叠加夹持负载。 */
+        if (payload && payload->payload_mass_kg > 0.0f)
+        {
+            const float *c = payload->payload_com_m;
+            sum += payload->payload_mass_kg * (v[0]*c[0] + v[1]*c[1] + v[2]*c[2] + v[3]);
         }
         tau[j] = g * sum;
     }
+}
+
+void ArmDynamics_GravityTorqueBeta(const DH_Param_t *dh, uint8_t n, const float *q_deg, const float *beta,
+                                   float g, float *tau)
+{
+    GravityBeta(dh, n, q_deg, beta, g, tau, NULL, NULL);
+}
+
+bool ArmDynamics_WaistGravity(const ArmGravityParam_t *param, const DH_Param_t *dh, uint8_t n,
+                              const float *q_deg, const float base_z[4], bool held, float *tau)
+{
+    if (!ValidDof(n) || !tau) return false;
+    memset(tau, 0, n * sizeof(float));
+    if (!param || !param->enable || !param->waist_beta || !dh || !q_deg || !base_z) return false;
+    for (uint8_t i = 0; i < n; ++i)
+        if (!isfinite(q_deg[i])) return false;
+    GravityBeta(dh, n, q_deg, param->waist_beta,
+                param->g > 0.0f ? param->g : ARM_GRAVITY_DEFAULT_G, tau, base_z, held ? param : NULL);
+    for (uint8_t i = 0; i < n; ++i)
+    {
+        if (!isfinite(tau[i]))
+        {
+            memset(tau, 0, n * sizeof(float));
+            return false;
+        }
+    }
+    return true;
 }
 
 void ArmDynamics_GravityPayloadAdd(const DH_Param_t *dh, uint8_t n, const float *q_deg, float mass_kg,
@@ -149,7 +183,7 @@ void ArmDynamics_GravityPayloadAdd(const DH_Param_t *dh, uint8_t n, const float 
         return;
     }
     g = g > 0.0f ? g : ARM_GRAVITY_DEFAULT_G;
-    PrepareChain(dh, n, q_deg);
+    PrepareChain(dh, n, q_deg, NULL);
     for (uint8_t j = 0U; j < n; ++j)
     {
         RowMulDA(s_row2[j], s_A[j], v);

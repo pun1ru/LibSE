@@ -5,6 +5,7 @@
 
 #include "algorism.h"
 #include "arm_jointctrl.h"
+#include "arm_kinematics.h"
 
 /*--------------------------------------ARM_AUTO3：五维 DLS 绕杆圆周--------------------------------------*/
 /* 任务：TCP 位置（3 维）+ 入口 TCP_Z 随圆周旋转的方向（2 维）。
@@ -200,7 +201,7 @@ static void Arm_UpdateAuto23Target(Arm_t *arm, uint8_t which)
         q[i] = arm->joint_ctrl[i].target_deg;
         w_inv[i] = 1.0f / fmaxf(arm->config.param.ik.weight[i], ikp->weight_floor);
     }
-    DH_Frames(arm->config.param.dh, q, n, frames);
+    Arm_DhFrames(arm, q, frames);
     DH_Jacobian((const float (*)[4][4])frames, n, jac);
     end = (const float (*)[4])frames[n - 1U];
 
@@ -462,7 +463,7 @@ void Arm_UpdateAuto1Target(Arm_t *arm)
         q[i] = arm->joint_ctrl[i].target_deg;
         w_inv[i] = 1.0f / fmaxf(arm->config.param.ik.weight[i], ikp->weight_floor);
     }
-    DH_Frames(arm->config.param.dh, q, n, frames);
+    Arm_DhFrames(arm, q, frames);
     DH_Jacobian((const float (*)[4][4])frames, n, jac);
     end = (const float (*)[4])frames[n - 1U];
 

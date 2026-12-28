@@ -93,8 +93,20 @@ bool Arm_CalibrateZero(Arm_t *arm)
 }
 
 /*--------------------------------------正运动学--------------------------------------*/
+/* 选择最靠近限位中心的等效角；软件限位只用于限制目标，不判定反馈失效。 */
+static bool Arm_ResolvePhysicalAngle(float raw, const ArmJointLimit_t *limit, float *angle)
+{
+    const float center = (limit->min_deg + limit->max_deg) * 0.5f;
+    const float turns = roundf((center - raw) / 360.0f);
+    const float q = raw + 360.0f * turns;
+    if (!isfinite(q)) return false;
+    *angle = q;
+    return true;
+}
+
 void Arm_UpdateJointAngle(Arm_t *arm)
 {
+    uint8_t invalid = 0U;
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         Motor_t *motor = arm->config.motor.joint[i];
@@ -103,13 +115,42 @@ void Arm_UpdateJointAngle(Arm_t *arm)
         const float direction = sign < 0 ? -1.0f : 1.0f;
 
         Motor_UpdateFeedbackStatus(motor);
-        arm->observer.joint_abs_deg[i] = direction * motor->feedback.abs_angle_deg;
-        arm->observer.motor_deg[i] = direction * motor->feedback.multi_angle_deg;
+        const ArmJointLimit_t *limit = &arm->config.param.limit[i];
+        const float raw = direction * motor->feedback.abs_angle_deg;
+        float angle = direction * motor->feedback.multi_angle_deg;
+        arm->observer.joint_abs_deg[i] = raw;
+        if (limit->angle_mode == ARM_ANGLE_PHYSICAL || limit->fixed_multi_limits)
+        {
+            const uint8_t bit = (uint8_t)(1U << i);
+            bool valid = motor->feedback_angle_valid && isfinite(raw) &&
+                         (motor->feedback.status == MOTOR_ENABLED || motor->feedback.status == MOTOR_DISABLED);
+            if (limit->angle_mode == ARM_ANGLE_PHYSICAL)
+            {
+                valid = valid && Arm_ResolvePhysicalAngle(raw, limit, &angle);
+            }
+            else
+            {
+                /* 多圈角沿用驱动累计，不在使能时重置或平移限位。 */
+                valid = valid && isfinite(angle);
+            }
+            if (!valid)
+            {
+                invalid |= bit;
+                memset(&arm->omega_diff[i], 0, sizeof(arm->omega_diff[i]));
+                arm->observer.motor_omega_dps[i] = arm->observer.joint_omega_dps[i] = 0.0f;
+                continue;
+            }
+            /* HOST、IK、轨迹及限位映射统一用物理角，不再平移到另一圈。 */
+            arm->observer.joint_abs_deg[i] = angle;
+        }
+        arm->observer.motor_deg[i] = angle;
         arm->observer.joint_deg[i] = arm->observer.motor_deg[i];
         /* motor_deg 已按 direction 折算，差速结果直接用于速度环和摩擦前馈 */
         Arm_UpdateMotorOmega(arm, i);
         arm->observer.joint_omega_dps[i] = arm->observer.motor_omega_dps[i];
     }
+
+    arm->angle_invalid_mask = invalid;
 
     /* Differential wrist: q6 = q5 + q6, using the zeroed and direction-mapped
      * motor angles. User-facing joint numbers are 1-based. */
@@ -146,10 +187,38 @@ void Arm_JointTargetToMotor(Arm_t *arm)
     }
 }
 
+void Arm_WaistTransform(const Arm_t *arm, float T[4][4])
+{
+    const float waist_deg = arm->observer.waist_valid ? arm->observer.waist_deg : 0.0f;
+    DH_Transform(&arm->config.param.waist_dh, waist_deg, T);
+}
+
+void Arm_ForwardKinematicsJoints(const Arm_t *arm, const float *q_deg, float T[4][4])
+{
+    float waist_T[4][4];
+    float arm_T[4][4];
+    Arm_WaistTransform(arm, waist_T);
+    DH_ForwardKinematics(arm->config.param.dh, q_deg, arm->config.param.joint_count, arm_T);
+    Trans4_Mul(waist_T, arm_T, T);
+}
+
+void Arm_DhFrames(const Arm_t *arm, const float *q_deg, float (*frames)[4][4])
+{
+    const uint8_t n = arm->config.param.joint_count;
+    float waist_T[4][4];
+    float tmp[4][4];
+    Arm_WaistTransform(arm, waist_T);
+    DH_Frames(arm->config.param.dh, q_deg, n, frames);
+    for (uint8_t k = 0U; k < n; ++k)
+    {
+        Trans4_Mul(waist_T, (const float (*)[4])frames[k], tmp);
+        memcpy(frames[k], tmp, sizeof(tmp));
+    }
+}
+
 void Arm_ForwardKinematics(Arm_t *arm)
 {
-    DH_ForwardKinematics(arm->config.param.dh, arm->observer.joint_deg, arm->config.param.joint_count,
-                         arm->observer.end_to_base);
+    Arm_ForwardKinematicsJoints(arm, arm->observer.joint_deg, arm->observer.end_to_base);
     Trans4_Mul(arm->observer.end_to_base, (const float (*)[4])arm->config.param.end_to_tcp,
                arm->observer.tcp_to_base);
 }

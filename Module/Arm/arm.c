@@ -19,14 +19,16 @@ _Static_assert(ARM_GRAVITY_MAX_DOF >= ARM_MAX_JOINTS, "arm_dynamics.h 的工作�
                                  ARM_STATE_BIT(ARM_POS_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
                                  ARM_STATE_BIT(ARM_TRAJ_CART) | ARM_STATE_BIT(ARM_SPD_TEST) | \
                                  ARM_STATE_BIT(ARM_FORCE_TEST) | ARM_STATE_BIT(ARM_AUTO1) | \
-                                 ARM_STATE_BIT(ARM_AUTO2) | ARM_STATE_BIT(ARM_AUTO3))
+                                 ARM_STATE_BIT(ARM_AUTO2) | ARM_STATE_BIT(ARM_AUTO3) | \
+                                 ARM_STATE_BIT(ARM_PRE_ENABLE))
 #define ARM_SERVANT_STATE_MASK  (ARM_STATE_BIT(ARM_PROTECTED) | ARM_STATE_BIT(ARM_ENABLE) | \
                                  ARM_STATE_BIT(ARM_AUTO) | ARM_STATE_BIT(ARM_SERVANT) | \
                                  ARM_STATE_BIT(ARM_HOST) | ARM_STATE_BIT(ARM_IK) | \
                                  ARM_STATE_BIT(ARM_POS_TEST) | ARM_STATE_BIT(ARM_TRAJ) | \
                                  ARM_STATE_BIT(ARM_TRAJ_CART) | ARM_STATE_BIT(ARM_SPD_TEST) | \
                                  ARM_STATE_BIT(ARM_FORCE_TEST) | ARM_STATE_BIT(ARM_AUTO1) | \
-                                 ARM_STATE_BIT(ARM_AUTO2) | ARM_STATE_BIT(ARM_AUTO3))
+                                 ARM_STATE_BIT(ARM_AUTO2) | ARM_STATE_BIT(ARM_AUTO3) | \
+                                 ARM_STATE_BIT(ARM_PRE_ENABLE))
 
 /* 目标状态是否属于本机角色的状态集 */
 static bool Arm_StateAllowed(const Arm_t *arm, ArmState_t state)
@@ -53,15 +55,28 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
     }
     for (uint8_t i = 0U; i < n; ++i)
     {
+        const ArmJointLimit_t *limit = &config->param.limit[i];
+        if (limit->angle_mode != ARM_ANGLE_MULTI_TURN && limit->angle_mode != ARM_ANGLE_PHYSICAL)
+            return false;
+        if (limit->angle_mode == ARM_ANGLE_PHYSICAL || limit->fixed_multi_limits)
+        {
+            if (!isfinite(limit->min_deg) || !isfinite(limit->max_deg) ||
+                !(limit->min_deg < limit->max_deg) ||
+                (limit->angle_mode == ARM_ANGLE_PHYSICAL &&
+                 (limit->fixed_multi_limits || limit->max_deg - limit->min_deg >= 360.0f)) ||
+                (config->param.use_differential && (i == ARM_J4 || i == ARM_J5)))
+                return false;
+            arm->angle_invalid_mask |= (uint8_t)(1U << i);
+        }
         if (config->motor.joint[i] == NULL)
         {
             return false;
         }
     }
     arm->config = *config;
-    /* 理论目标位姿：测试终点关节角按 DH 表正解，存下来供调试观察，触发时直接用 */
-    DH_ForwardKinematics(config->param.dh, config->param.traj.end_abs_deg, n,
-                         arm->traj_cart.end_pose);
+    /* 理论目标位姿：测试终点关节角按 DH 表正解，存下来供调试观察，触发时直接用。
+     * 腰电机作为 7 轴 DH 的前置变换，这里按 q_waist=0 计算。 */
+    Arm_ForwardKinematicsJoints(arm, config->param.traj.end_abs_deg, arm->traj_cart.end_pose);
     Arm_EndPoseToTcp(arm, (const float (*)[4])arm->traj_cart.end_pose, arm->traj_cart.end_tcp_pose);
     arm->ik_topology = IkAnalytic_Detect(config->param.dh, n);
     arm->state = config->state.init_state;
@@ -95,6 +110,9 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
 
         PIDInitialize(&arm->joint_ctrl[i].spd_pid, sgain->kp, sgain->ki, sgain->kd,
                       sgain->d_alpha, sgain->sum_error_max, sgain->output_max);
+        const ArmJointGain_t *brake = &config->param.speed_limit_gain[i];
+        PIDInitialize(&arm->joint_ctrl[i].speed_limit_pid, brake->kp, brake->ki, brake->kd,
+                      brake->d_alpha, brake->sum_error_max, brake->output_max);
     }
     if (config->motor.tcp_motor != NULL &&
         config->periph.can[ARM_J6] != NULL)
@@ -104,11 +122,12 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
     }
     /* 夹爪参数取 arm.h 里的默认宏，初始松开；必须在 memset 之后 */
     Arm_GripperInit(arm);
+    arm->waist_ctrl.elapsed_ms = 10U;   /* 首周期立即发一帧零位置速度取反馈 */
     return true;
 }
 
 /*--------------------------------------状态机--------------------------------------*/
-bool Arm_SetState(Arm_t *arm, ArmState_t state)
+static bool Arm_StateChange(Arm_t *arm, ArmState_t state)
 {
     const ArmState_t previous_state = arm->state;
 
@@ -195,13 +214,47 @@ bool Arm_SetState(Arm_t *arm, ArmState_t state)
         {
             Arm_SendDisableCommand(arm);
         }
-        else if (previous_state == ARM_PROTECTED && state != ARM_PROTECTED)
+        else if (state == ARM_PRE_ENABLE)
         {
-            /* Run once on the protection-exit edge; never resend periodically. */
+            /* 预使能只由 Arm_WaistControl 使能腰电机，其余关节保持失能 */
+        }
+        else if (state != ARM_PROTECTED &&
+                 (previous_state == ARM_PROTECTED || previous_state == ARM_PRE_ENABLE))
+        {
+            /* Run once on the protection-exit / pre_enable->enable edge; never resend periodically. */
             Arm_SendEnableCommand(arm);
         }
     }
     return true;
+}
+
+bool Arm_SetState(Arm_t *arm, ArmState_t state)
+{
+    if (arm == NULL)
+    {
+        return false;
+    }
+
+    if (state != ARM_PROTECTED && (arm->angle_invalid_mask || arm->angle_rearm_required))
+    {
+        (void)Arm_StateChange(arm, ARM_PROTECTED);
+        return false;
+    }
+    /* 遥控/状态机在 pre_enable 阶段会持续请求 pre_enable；已进入 enable 后不再回退到 pre_enable */
+    if (state == ARM_PRE_ENABLE && arm->state == ARM_ENABLE)
+    {
+        return true;
+    }
+    /* 配置了腰电机时，任何非使能态请求 enable 都先进 pre_enable，等 Arm_Run 判定腰到位后自动进 enable */
+    if (state == ARM_ENABLE && arm->config.motor.waist_motor != NULL && arm->state != ARM_ENABLE)
+    {
+        if (arm->state == ARM_PRE_ENABLE)
+        {
+            return true;
+        }
+        return Arm_StateChange(arm, ARM_PRE_ENABLE);
+    }
+    return Arm_StateChange(arm, state);
 }
 
 void Arm_SetRcOnline(Arm_t *arm, bool online)
@@ -355,16 +408,29 @@ void Arm_GravityUpdate(Arm_t *arm)
 {
     ArmGravityState_t *gravity = &arm->gravity;
 
-    gravity->model_valid = ArmDynamics_GravityModel(&arm->config.param.gravity, arm->config.param.dh,
-                                                    arm->config.param.joint_count, arm->observer.joint_deg,
-                                                    gravity->torque_model) ? 1U : 0U;
-    /* 夹爪夹住物体（HELD）时叠加末端负载重力矩；抓取中 / 松开不补偿，保护态夹爪会回到松开所以自动停掉 */
-    if (gravity->model_valid != 0U && arm->gripper.state == ARM_GRIPPER_HELD)
+    if (arm->config.param.gravity.waist_beta != NULL)
     {
-        ArmDynamics_GravityPayloadAdd(arm->config.param.dh, arm->config.param.joint_count, arm->observer.joint_deg,
-                                      arm->config.param.gravity.payload_mass_kg,
-                                      arm->config.param.gravity.payload_com_m,
-                                      arm->config.param.gravity.g, gravity->torque_model);
+        float base[4][4];
+        Arm_WaistTransform(arm, base);
+        /* 腰角反馈缺失时不假设腰在零位，不输出错误前馈。 */
+        gravity->model_valid = ArmDynamics_WaistGravity(&arm->config.param.gravity, arm->config.param.dh,
+            arm->config.param.joint_count, arm->observer.joint_deg,
+            arm->observer.waist_valid && !arm->angle_invalid_mask ? base[2] : NULL,
+            arm->gripper.state == ARM_GRIPPER_HELD, gravity->torque_model);
+    }
+    else
+    {
+        gravity->model_valid = ArmDynamics_GravityModel(&arm->config.param.gravity, arm->config.param.dh,
+                                                        arm->config.param.joint_count, arm->observer.joint_deg,
+                                                        gravity->torque_model) ? 1U : 0U;
+        /* 夹爪夹住物体（HELD）时叠加末端负载重力矩；抓取中 / 松开不补偿，保护态夹爪会回到松开所以自动停掉 */
+        if (gravity->model_valid != 0U && arm->gripper.state == ARM_GRIPPER_HELD)
+        {
+            ArmDynamics_GravityPayloadAdd(arm->config.param.dh, arm->config.param.joint_count, arm->observer.joint_deg,
+                                          arm->config.param.gravity.payload_mass_kg,
+                                          arm->config.param.gravity.payload_com_m,
+                                          arm->config.param.gravity.g, gravity->torque_model);
+        }
     }
     gravity->output_active = 0U;
     /* 重力只做符号和有效性处理，不做单轴预限幅；PID 与重力相加后由控制层统一做总力矩限幅 */
@@ -585,10 +651,56 @@ void Arm_GripperUpdate(Arm_t *arm)
     }
 }
 
+static void Arm_UpdateWaist(Arm_t *arm)
+{
+    Motor_t *waist = arm->config.motor.waist_motor;
+    if (waist != NULL)
+    {
+        Motor_UpdateFeedbackStatus(waist);
+        if (waist->feedback_angle_valid && isfinite(waist->feedback.multi_angle_deg))
+        {
+            arm->observer.waist_deg = Motor_Direction(waist) * waist->feedback.multi_angle_deg;
+            arm->observer.waist_valid = 1U;
+        }
+        else
+        {
+            arm->observer.waist_valid = 0U;
+        }
+    }
+    else
+    {
+        arm->observer.waist_deg = 0.0f;
+        arm->observer.waist_valid = 0U;
+    }
+}
+
+static bool Arm_WaistAtTarget(const Arm_t *arm)
+{
+    const Motor_t *waist = arm->config.motor.waist_motor;
+    if (waist == NULL || !waist->feedback_angle_valid ||
+        !isfinite(waist->feedback.multi_angle_deg) ||
+        (waist->feedback.status != MOTOR_ENABLED && waist->feedback.status != MOTOR_DISABLED))
+    {
+        return false;
+    }
+    const float angle_deg = Motor_Direction(waist) * waist->feedback.multi_angle_deg;
+    return fabsf(angle_deg - arm->config.param.waist.target_deg) < ARM_WAIST_ARRIVE_DEG;
+}
+
 void Arm_Run(Arm_t *arm)
 {
     /*--------------------------------------观测--------------------------------------*/
     Arm_UpdateJointAngle(arm);
+    if (arm->angle_invalid_mask != 0U)
+    {
+        if (arm->state != ARM_PROTECTED) arm->angle_rearm_required = true;
+        (void)Arm_StateChange(arm, ARM_PROTECTED);
+    }
+    else if (arm->protection_requested && arm->host.rc_online)
+    {
+        arm->angle_rearm_required = false;
+    }
+    Arm_UpdateWaist(arm);
     Arm_ForwardKinematics(arm);
     Arm_ExtractPose(arm);
     /* 重力矩依赖本周期刚更新的关节角，所以放在观测之后、控制之前；只计算，是否输出由 ARM_GRAVITY_OUTPUT 决定 */
@@ -607,4 +719,10 @@ void Arm_Run(Arm_t *arm)
     /*--------------------------------------控制与通信--------------------------------------*/
     Arm_UpdateTarget(arm);
     Arm_JointControl(arm);
+    Arm_WaistControl(arm);
+    /* pre_enable -> enable：腰电机角度误差小于门限后自动进入使能 */
+    if (arm->state == ARM_PRE_ENABLE && Arm_WaistAtTarget(arm))
+    {
+        (void)Arm_StateChange(arm, ARM_ENABLE);
+    }
 }

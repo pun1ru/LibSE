@@ -48,7 +48,12 @@ typedef struct {
      * 夹爪自重已包含在 pi/beta 的拟合里，这里只填被夹物体 */
     float payload_mass_kg;      /* 负载质量 kg，<=0 不补偿 */
     float payload_com_m[3];     /* 负载质心在最后一个 DH 连杆坐标系下的位置 m（TCP 若有偏置要折算到这里） */
+    /* 非竖直首轴：按 J0..Jn-1 排列的 2n 个基参数，非空时走腰部前置模型。 */
+    const float *waist_beta;
 } ArmGravityParam_t;
+
+bool ArmDynamics_WaistGravity(const ArmGravityParam_t *param, const DH_Param_t *dh, uint8_t n,
+                              const float *q_deg, const float base_z[4], bool held, float *tau);
 
 /**
  * \brief pi 版本，按关节行直接累加，不生成 n x 4n 矩阵
