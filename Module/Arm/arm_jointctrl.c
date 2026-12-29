@@ -58,13 +58,14 @@ static float Arm_SpeedBrake(Arm_t *arm, uint8_t joint)
     return brake;
 }
 
-/* PID、前馈和超速制动力矩合并后统一限幅。 */
-static float Arm_LimitTotalTorque(Arm_t *arm, uint8_t joint, float torque)
+/* 纯力矩通道：速度环、前馈和超速制动合并限幅，不包含位置 PID。 */
+static float Arm_LimitPureTorque(Arm_t *arm, uint8_t joint, float torque)
 {
     torque += Arm_SpeedBrake(arm, joint);
-    const float limit = arm->config.param.gain[joint].total_output_max;
+    const float limit = arm->config.param.native_mit ? arm->config.param.mit_gain[joint].torque_max
+                                                     : arm->config.param.gain[joint].torque_max;
 
-    if (!(limit > 0.0f) || !((torque - torque) == 0.0f))
+    if (!(limit > 0.0f) || !isfinite(limit) || !isfinite(torque))
     {
         return 0.0f;
     }
@@ -73,7 +74,7 @@ static float Arm_LimitTotalTorque(Arm_t *arm, uint8_t joint, float torque)
 
 #if ARM_GRAVITY_OUTPUT
 /* 闭环关节的最终输出 = PID 输出 + 重力前馈（sign 已在 Arm_GravityUpdate 里乘过，这里不再乘）
- * 重力前馈不受 PID 的 output_max 限制；两者的和由调用方统一做总力矩限幅 */
+ * 重力前馈不受 PID 的 output_max 限制；与其他前馈共享纯力矩限幅 */
 static float Arm_AddGravity(Arm_t *arm, uint8_t joint, float pid_output)
 {
     if (arm->config.param.gravity.enable == 0U || arm->gravity.model_valid == 0U)
@@ -87,7 +88,7 @@ static float Arm_AddGravity(Arm_t *arm, uint8_t joint, float pid_output)
 
 #if ARM_FRICTION_OUTPUT
 /* 闭环关节的最终输出再叠加摩擦前馈（已按 joint_mask 屏蔽，符号由 omega 决定，这里不再乘）
- * 与重力一样不单独限幅，叠加后由调用方统一做总力矩限幅 */
+ * 与重力一样不单独限幅，叠加后由调用方做纯力矩限幅 */
 static float Arm_AddFriction(Arm_t *arm, uint8_t joint, float output)
 {
     if (arm->config.param.friction.enable == 0U)
@@ -101,7 +102,7 @@ static float Arm_AddFriction(Arm_t *arm, uint8_t joint, float output)
 
 #if ARM_EXTFORCE_OUTPUT
 /* 闭环关节的最终输出再叠加 TCP 目标力映射出的电机力矩（差速腕已在 Arm_ExtForceUpdate 里换算，不乘符号）
- * 与重力、摩擦一样不单独限幅，叠加后由调用方统一做总力矩限幅 */
+ * 与重力、摩擦一样不单独限幅，叠加后由调用方做纯力矩限幅 */
 static float Arm_AddExtForce(Arm_t *arm, uint8_t joint, float output)
 {
     if (arm->ext_force.enable == 0U || arm->ext_force.valid == 0U)
@@ -752,6 +753,7 @@ static void Arm_LimitTargetStep(Arm_t *arm)
         const uint8_t bit = (uint8_t)(1U << i);
         const float vmax = arm->config.param.limit[i].max_vel_dps;
 
+        ctrl->mit_target_dps = 0.0f;
         if (arm->state == ARM_HOST &&
             (arm->host.host_closed_loop_mask & bit) == 0U)
         {
@@ -763,7 +765,10 @@ static void Arm_LimitTargetStep(Arm_t *arm)
             const float low = ctrl->target_cmd_deg - max_step_deg;
             const float high = ctrl->target_cmd_deg + max_step_deg;
 
+            const float previous = ctrl->target_cmd_deg;
             ctrl->target_cmd_deg = DoubleEdgeLimiter(ctrl->target_deg, low, high);
+            if (arm->config.param.mit_track_velocity && cycle_s > 0.0f && arm->state != ARM_SPD_TEST)
+                ctrl->mit_target_dps = DoubleEdgeLimiter((ctrl->target_cmd_deg - previous) / cycle_s, -vmax, vmax);
         }
         else
         {
@@ -946,6 +951,33 @@ void Arm_UpdateTarget(Arm_t *arm)
     Arm_LimitTargetStep(arm);
 }
 
+/* 位置 P 项预算：软件 Kp 按度，原生 MIT Kp 按弧度。多圈误差不折回单圈。 */
+static float Arm_LimitPositionTarget(float target, float measured, float kp, float budget, bool mit)
+{
+    if (!(budget > 0.0f) || !isfinite(budget) || !isfinite(kp))
+        return measured;
+    if (kp == 0.0f) return target; /* 纯 I/D 无位置比例项 */
+    const float max_error = budget / fabsf(kp) * (mit ? MOTOR_RAD_TO_DEG : 1.0f);
+    return DoubleEdgeLimiter(target, measured - max_error, measured + max_error);
+}
+
+static bool Arm_PrepareMit(Arm_t *arm, uint8_t i)
+{
+    const Motor_t *motor = arm->config.motor.joint[i];
+    ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
+    const float kp = arm->config.param.mit_gain[i].kp;
+    const float kd = arm->config.param.mit_gain[i].kd;
+    const float direction = arm->config.param.direction[i] < 0 ? -1.0f : 1.0f;
+    if (arm->config.param.use_differential ||
+        motor->motorcmd.control_mode != MODE_MIT || !motor->motorops.mit_position ||
+        motor->feedback.status != MOTOR_ENABLED || direction != Motor_Direction(motor) ||
+        !(arm->config.param.mit_gain[i].position_max > 0.0f) || !isfinite(arm->config.param.mit_gain[i].position_max) ||
+        !(kp >= 500.0f / 4095.0f && kp <= 500.0f && kd >= 5.0f / 4095.0f && kd <= 5.0f))
+        return false;
+    return motor->motorops.mit_position(motor, direction * ctrl->motor_target_deg * MOTOR_DEG_TO_RAD,
+        &ctrl->mit_position_rad);
+}
+
 /* 统一关节角度环：内部按状态选择闭环关节，不再区分普通控制和 HOST 控制
  *   ENABLE：力矩轴 PID + 重力前馈，位置轴直接使用关节目标
  *   HOST：闭环力矩轴 PID + 重力前馈；开环轴只保留重力前馈
@@ -981,6 +1013,8 @@ void Arm_JointControl(Arm_t *arm)
     {
         ArmJointCtrl_t *ctrl = &arm->joint_ctrl[i];
         Motor_t *motor = arm->config.motor.joint[i];
+        ctrl->mit_active = false;
+        float position_torque = 0.0f;
         const float observed_deg = arm->observer.motor_deg[i];
         const bool position_mode = motor->motorcmd.control_mode == MODE_POSITION;
         if (position_mode)
@@ -998,7 +1032,7 @@ void Arm_JointControl(Arm_t *arm)
 #if ARM_GRAVITY_OUTPUT
                 ctrl->output = Arm_AddGravity(arm, i, 0.0f);
 #endif
-                ctrl->output = Arm_LimitTotalTorque(arm, i, ctrl->output);
+                ctrl->output = Arm_LimitPureTorque(arm, i, ctrl->output);
             }
             continue;
         }
@@ -1030,7 +1064,33 @@ void Arm_JointControl(Arm_t *arm)
         }
         else if (closed_loop)
         {
-            ctrl->output = PIDUpdate(&ctrl->pid, ctrl->motor_target_deg - observed_deg);
+            const bool mit = arm->config.param.native_mit;
+            const float kp = mit ? arm->config.param.mit_gain[i].kp : ctrl->pid.kp;
+            const float requested = ctrl->motor_target_deg;
+            ctrl->motor_target_deg = Arm_LimitPositionTarget(requested, observed_deg, kp,
+                mit ? arm->config.param.mit_gain[i].position_max : ctrl->pid.output_max, mit);
+            if (ctrl->motor_target_deg != requested)
+            {
+                /* 不让堵转期间的斜坡继续积累；差速腕和测速锁角不能直接写回关节空间。 */
+                if (!arm->config.param.use_differential && !spd_test)
+                    ctrl->target_cmd_deg = ctrl->motor_target_deg;
+                ctrl->mit_target_dps = 0.0f;
+            }
+            if (mit)
+            {
+                /* 位置环只由驱动器执行；参数无效时不发 PD，不切换到 MCU PID。 */
+                ctrl->mit_active = Arm_PrepareMit(arm, i);
+                PIDReset(&ctrl->pid);
+                ctrl->output = 0.0f;
+            }
+            else
+            {
+                ctrl->output = 0.0f;
+                if (ctrl->pid.output_max > 0.0f && isfinite(ctrl->pid.output_max))
+                    position_torque = PIDUpdate(&ctrl->pid, ctrl->motor_target_deg - observed_deg);
+                else
+                    PIDReset(&ctrl->pid);
+            }
             PIDReset(&ctrl->spd_pid);
         }
         else
@@ -1059,7 +1119,9 @@ void Arm_JointControl(Arm_t *arm)
 #endif
         if (!position_mode)
         {
-            ctrl->output = Arm_LimitTotalTorque(arm, i, ctrl->output);
+            /* 软件位置 PID 已独立限幅；原生 MIT 的位置项由驱动器执行。 */
+            const float sum = position_torque + Arm_LimitPureTorque(arm, i, ctrl->output);
+            ctrl->output = isfinite(sum) ? sum : 0.0f;
         }
     }
     Arm_SendJointCommand(arm);
@@ -1094,6 +1156,14 @@ static void Arm_WriteJointCommand(const Arm_t *arm, uint8_t joint, bool active)
         cmd->velocity = 0.0f;
         cmd->kp = 0.0f;
         cmd->kd = 0.0f;
+        if (active && arm->joint_ctrl[joint].mit_active)
+        {
+            cmd->position = arm->joint_ctrl[joint].mit_position_rad;
+            cmd->velocity = Motor_Direction(motor) * arm->joint_ctrl[joint].mit_target_dps * MOTOR_DEG_TO_RAD;
+            cmd->kp = arm->config.param.mit_gain[joint].kp;
+            cmd->kd = arm->config.param.mit_gain[joint].kd;
+        }
+        /* torque 的方向由 DMMotor_SendCommand 处理，不能重复取反。 */
         cmd->torque = arm->joint_ctrl[joint].output;
         break;
     case MODE_TORQUE:
@@ -1124,6 +1194,7 @@ void Arm_SendZeroCommand(Arm_t *arm)
 {
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
+        arm->joint_ctrl[i].mit_active = false;
         PIDReset(&arm->joint_ctrl[i].speed_limit_pid);
         Motor_t *motor = arm->config.motor.joint[i];
         if (motor->motorcmd.control_mode == MODE_POSITION)

@@ -35,7 +35,7 @@ typedef struct {
     bool inverse;
     ControlMode_t control_mode;
     LSB lsb;
-    bool direct_multi_turn; /* 直接使用驱动器多圈位置，位置指令与反馈共用原生零点 */
+    bool direct_multi_turn; /* 驱动器连续多圈：MIT 使用软件零点，位置模式使用原生零点 */
 } DMMotorConfig_t;
 
 typedef struct {

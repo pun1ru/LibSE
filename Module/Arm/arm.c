@@ -433,7 +433,7 @@ void Arm_GravityUpdate(Arm_t *arm)
         }
     }
     gravity->output_active = 0U;
-    /* 重力只做符号和有效性处理，不做单轴预限幅；PID 与重力相加后由控制层统一做总力矩限幅 */
+    /* 重力只做符号和有效性处理，不做单轴预限幅；由控制层做纯力矩限幅 */
     ArmDynamics_GravityCommand(gravity->torque_model, arm->config.param.joint_count, gravity->model_valid != 0U,
                                arm->config.param.gravity.sign, NULL,
                                arm->config.param.gravity.joint_mask, gravity->torque_cmd);

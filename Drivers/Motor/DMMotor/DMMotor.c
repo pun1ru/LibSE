@@ -1,5 +1,6 @@
 #include "DMMotor.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -20,6 +21,29 @@ static uint16_t DMMotor_Encode(float value, float min, float max, uint8_t bits)
 static float DMMotor_Decode(uint16_t value, float min, float max, uint8_t bits)
 {
     return (float)value * (max - min) / (float)((1U << bits) - 1U) + min;
+}
+
+/* 逆向恢复软件零点，多圈目标保留圈数，仅单圈目标折回协议区间。 */
+static bool DMMotor_MitPosition(const Motor_t *base, float target, float *position)
+{
+    const DMMotor_t *motor = (const DMMotor_t *)base;
+    const LSB *lsb = &motor->motor_config.lsb;
+    if (!base->feedback_angle_valid || !isfinite(target))
+        return false;
+    const float zero = DMMotor_Decode(base->zero_point, lsb->p_min, lsb->p_max, 16U);
+    if (motor->motor_config.direct_multi_turn)
+    {
+        const float native = zero + target;
+        if (motor->motor_config.control_mode != MODE_MIT || !isfinite(native) ||
+            native < lsb->p_min || native > lsb->p_max)
+            return false;
+        *position = native;
+        return true;
+    }
+    if (fabsf(lsb->p_min + MOTOR_PI) > 0.001f || fabsf(lsb->p_max - MOTOR_PI) > 0.001f)
+        return false;
+    *position = remainderf(zero + target, MOTOR_TWO_PI);
+    return isfinite(*position);
 }
 
 static void DMMotor_SendFrame(DMMotor_t *motor, uint16_t id, const uint8_t data[8])
@@ -91,13 +115,14 @@ void DMMotor_Feedback(DMMotor_t *motor, const uint8_t data[8],uint32_t rec_id)
     uint16_t torque_raw = ((uint16_t)(data[4] & 0x0FU) << 8) | data[5];
     feedback->encoder = position_raw;
     /* POS 按 [P_MIN, P_MAX] 线性映射为 rad，zero_point 是同一映射下的原始值 */
-    float position_rad = DMMotor_Decode(position_raw, limits->p_min,
-                                        limits->p_max, 16U) -
-                         DMMotor_Decode(motor->base.zero_point, limits->p_min,
-                                        limits->p_max, 16U);
+    const float native_rad = DMMotor_Decode(position_raw, limits->p_min, limits->p_max, 16U);
+    const float position_rad = native_rad - DMMotor_Decode(motor->base.zero_point, limits->p_min,
+                                                          limits->p_max, 16U);
     if (motor->motor_config.direct_multi_turn)
     {
-        feedback->multi_angle_rad = DMMotor_Decode(position_raw, limits->p_min, limits->p_max, 16U);
+        feedback->multi_angle_rad = motor->motor_config.control_mode == MODE_MIT ? position_rad : native_rad;
+        feedback->abs_angle_rad = remainderf(feedback->multi_angle_rad, MOTOR_TWO_PI);
+        feedback->abs_angle_deg = feedback->abs_angle_rad * MOTOR_RAD_TO_DEG;
         feedback->multi_angle_deg = feedback->multi_angle_rad * MOTOR_RAD_TO_DEG;
         motor->base.feedback_angle_valid = 1U;
     }
@@ -249,6 +274,7 @@ void DMMotor_Init(DMMotor_t *motor, BSP_CAN_Handle_t *can,
     Motor_BaseInit(&motor->base, can, config->zero_point, config->inverse, gear_ratio);
     motor->base.motorcmd.control_mode = config->control_mode;
     motor->base.feedback_id = config->feedback_id;
+    motor->base.motorops.mit_position = DMMotor_MitPosition;
     motor->base.motorops.enable = DMMotor_SendEnable;
     motor->base.motorops.disable = DMMotor_SendDisable;
     motor->base.motorops.protect = DMMotor_SendDisable;

@@ -100,6 +100,7 @@ bool Motor_BindCan(Motor_t *motor, CanInstance_t *can)
 void Motor_BaseInit(Motor_t *motor, BSP_CAN_Handle_t *can,
                     uint16_t zero_point, bool inverse, float gear_ratio)
 {
+    motor->motorops.mit_position = NULL;
     motor->can = can;
     motor->zero_point = zero_point;
     motor->inverse = inverse;

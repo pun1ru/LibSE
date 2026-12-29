@@ -97,7 +97,7 @@ void ArmDynamics_GravityPayloadAdd(const DH_Param_t *dh, uint8_t n, const float 
  * \param[in]  valid  ArmDynamics_GravityModel 的返回值，false 时全部输出 0
  * \param[in]  sign   <0 取 -1，其余取 +1
  * \param[in]  limit  各关节独立限幅 N*m，n 个；<=0 或 NaN 的关节输出 0
- *                    NULL 表示不做单轴预限幅，由调用方在叠加 PID 后统一做总力矩限幅
+ *                    NULL 表示不做单轴预限幅，由调用方在叠加位置 PID 前做纯力矩限幅
  * \param[in]  mask   joint_mask：bit i = 0 的关节输出 0
  * \param[out] cmd    前馈指令；model 里有 NaN/Inf 的关节也输出 0，不会把坏值带给电机
  */

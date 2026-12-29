@@ -159,7 +159,7 @@ typedef struct {
     float d_alpha;//d项滤波 0为不滤波
     float sum_error_max;
     float output_max;//pid限幅
-    float total_output_max;//总限幅
+    float torque_max; // 纯力矩限幅，独立于位置 PID output_max
 } ArmJointGain_t;
 
 typedef struct {
@@ -249,9 +249,12 @@ typedef struct {
     uint16_t zero_point[ARM_MAX_JOINTS];    //软件零点
     int8_t direction[ARM_MAX_JOINTS];       //direction 定义的关节正方向和编码器计数方向的关系
     ArmJointLimit_t limit[ARM_MAX_JOINTS];  //单圈绝对限位
-    ArmJointGain_t speed_limit_gain[ARM_MAX_JOINTS]; /* 超速制动 PID，最终限幅仍取 gain */
-    ArmJointGain_t speed_gain[ARM_MAX_JOINTS]; //速度环pid参数，deg/s -> N*m；total_output_max 不使用，总限幅仍取 gain[].total_output_max
+    ArmJointGain_t speed_limit_gain[ARM_MAX_JOINTS]; /* 超速制动 PID，计入纯力矩通道 */
+    ArmJointGain_t speed_gain[ARM_MAX_JOINTS]; //速度环pid参数，deg/s -> N*m；末项不用，输出计入纯力矩通道
     float speed_target_dps[ARM_MAX_JOINTS]; //ARM_SPD_TEST 匀速目标幅值 deg/s，方向由 CH1 正负决定
+    bool native_mit;
+    bool mit_track_velocity;
+    struct { float kp, kd, position_max, torque_max; } mit_gain[ARM_MAX_JOINTS];
     ArmJointGain_t gain[ARM_MAX_JOINTS];    //pid参数
     ArmFrictionParam_t friction;            //摩擦补偿参数
     ArmGripperParam_t gripper;              //夹爪状态机参数
@@ -295,6 +298,9 @@ typedef struct {
 typedef struct {
     PIDStruct pid;          /* 角度环 PID 状态 */
     float target_deg;       /* 多圈关节目标角，使能时持续跟踪观测并限制在入场锁存区间 */
+    bool mit_active;        /* 本周期由驱动器闭合位置环 */
+    float mit_position_rad; /* 原始协议坐标 */
+    float mit_target_dps;   /* 限速后的目标速度 */
     float motor_target_deg; /* 多圈电机目标角，由 Arm_JointTargetToMotor 从 target_cmd_deg 换算，PID 与位置指令用 */
     float limit_min_deg;    /* 进使能时锁存的多圈下限 */
     float limit_max_deg;    /* 进使能时锁存的多圈上限 */
@@ -309,19 +315,19 @@ typedef struct {
  * model_valid 为 0 时（未使能 / 无参数表 / 关节角含 NaN）torque_model 与 torque_cmd 一律为 0 */
 typedef struct {
     float torque_model[ARM_MAX_JOINTS];    /* 模型原始输出 dU/dq，N*m，不带符号、不限幅，供观察和对拍 */
-    float torque_cmd[ARM_MAX_JOINTS];      /* sign 之后的重力前馈，不做单轴预限幅；与 PID 相加后统一受 total_output_max 限制 */
+    float torque_cmd[ARM_MAX_JOINTS];      /* sign 之后的重力前馈，不做单轴预限幅；计入纯力矩通道 */
     uint8_t model_valid;
     uint8_t output_active;                  /* 本周期是否真的把 torque_cmd 加进了输出，0 = 只计算没输出 */
 } ArmGravityState_t;
 
-/* 摩擦补偿运行状态，每个 Arm_Run 刷新，与重力前馈同样的叠加逻辑（总力矩限幅在叠加之后统一做） */
+/* 摩擦补偿运行状态，每个 Arm_Run 刷新，与重力前馈同样的叠加逻辑（共享纯力矩限幅） */
 typedef struct {
     float torque_cmd[ARM_MAX_JOINTS];   /* 摩擦前馈力矩 N*m，已按 joint_mask 屏蔽；未使能 / 非有限值时为 0 */
     uint8_t output_active;              /* 本周期是否真的把 torque_cmd 加进了输出，0 = 只计算没输出 */
 } ArmFrictionState_t;
 
 /* TCP 目标力前馈：上层写 TCP 系六维目标力 wrench_tcp，Arm_ExtForceUpdate 经雅克比转成关节力矩 torque_cmd，
- * 与重力 / 摩擦同样在控制层叠加到 PID 输出上，叠加后统一受 total_output_max 限制。
+ * 与重力、摩擦共享纯力矩限幅。
  * enable 为 0 或映射失败时 torque_cmd 一律为 0，不会残留上一周期的值 */
 typedef struct {
     float wrench_tcp[TCP_FORCE_DIM];        /* 目标六维力 [Fx Fy Fz Mx My Mz]，TCP 系，N / N*m，TCP 要对外界施加的力 */
@@ -584,7 +590,7 @@ void Arm_StopHostControl(Arm_t *arm);
 
 /* 重力补偿，Arm_Run 在正运动学之后每周期调用，其他地方一般不用直接调
  * 计算原始重力矩（gravity.torque_model），再乘 param.gravity.sign 得到独立的重力指令 torque_cmd；
- * 与 PID 相加后由 Arm_JointControl 按各关节 gain.total_output_max 统一限幅
+ * 由 Arm_JointControl 在叠加位置 PID 前做纯力矩限幅
  * 参数表为空 / 未使能 / 关节角非有限值时全部清零，不会残留上一周期的值 */
 void Arm_GravityUpdate(Arm_t *arm);
 /* 把 torque_cmd 清零，退出控制或关闭补偿时用 */

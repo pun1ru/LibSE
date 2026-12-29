@@ -72,6 +72,8 @@ typedef struct {
     void (*requestfeedback)(Motor_t *motor);
     void (*clearerror)(Motor_t *motor);
     void (*getfeedback)(Motor_t *motor, const uint8_t *data, uint32_t rec_id);
+    /* 零点相对电机角(rad) -> 原生 MIT 协议位置(rad)。 */
+    bool (*mit_position)(const Motor_t *motor, float target, float *position);
 } MotorOps_t;
 
 struct Motor_t {
