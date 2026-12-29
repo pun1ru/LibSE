@@ -147,7 +147,7 @@ typedef enum {
 typedef struct {
     float min_deg;
     float max_deg;
-    float max_vel_dps;      /* 目标变化率上限及电机超速制动阈值（deg/s）；<= 0 表示不限速 */
+    float max_vel_dps;      /* 目标变化率上限（deg/s）；<= 0 表示不限速 */
     ArmAngleMode_t angle_mode;
     bool fixed_multi_limits;    /* 多圈模式使用固定限位，不随使能位置移圈 */
 } ArmJointLimit_t;
@@ -249,7 +249,6 @@ typedef struct {
     uint16_t zero_point[ARM_MAX_JOINTS];    //软件零点
     int8_t direction[ARM_MAX_JOINTS];       //direction 定义的关节正方向和编码器计数方向的关系
     ArmJointLimit_t limit[ARM_MAX_JOINTS];  //单圈绝对限位
-    ArmJointGain_t speed_limit_gain[ARM_MAX_JOINTS]; /* 超速制动 PID，计入纯力矩通道 */
     ArmJointGain_t speed_gain[ARM_MAX_JOINTS]; //速度环pid参数，deg/s -> N*m；末项不用，输出计入纯力矩通道
     float speed_target_dps[ARM_MAX_JOINTS]; //ARM_SPD_TEST 匀速目标幅值 deg/s，方向由 CH1 正负决定
     bool native_mit;
@@ -305,7 +304,6 @@ typedef struct {
     float limit_min_deg;    /* 进使能时锁存的多圈下限 */
     float limit_max_deg;    /* 进使能时锁存的多圈上限 */
     float output;           /* 角度环输出，力矩口径 N*m */
-    PIDStruct speed_limit_pid; /* 独立制动环，限速范围内清零 */
     PIDStruct spd_pid;      /* 速度环 PID 状态，仅 ARM_SPD_TEST 使用，deg/s -> N*m */
     float speed_target_dps; /* 速度环目标 deg/s（电机方向），非速度环关节为 0 */
     float target_cmd_deg;   /* 经单周期关节转速限制后真正下发到电机链路的目标角 */

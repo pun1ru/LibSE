@@ -110,9 +110,6 @@ bool Arm_Init(Arm_t *arm, const ArmConfig_t *config)
 
         PIDInitialize(&arm->joint_ctrl[i].spd_pid, sgain->kp, sgain->ki, sgain->kd,
                       sgain->d_alpha, sgain->sum_error_max, sgain->output_max);
-        const ArmJointGain_t *brake = &config->param.speed_limit_gain[i];
-        PIDInitialize(&arm->joint_ctrl[i].speed_limit_pid, brake->kp, brake->ki, brake->kd,
-                      brake->d_alpha, brake->sum_error_max, brake->output_max);
     }
     if (config->motor.tcp_motor != NULL &&
         config->periph.can[ARM_J6] != NULL)

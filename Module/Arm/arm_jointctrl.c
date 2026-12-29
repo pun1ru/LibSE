@@ -31,37 +31,9 @@ static void Arm_UpdateMultiTurnLimit(const Arm_t *arm, uint8_t joint,
 }
 
 /*--------------------------------------控制--------------------------------------*/
-/* 与位置环并联，只对超出阈值的速度分量制动。反馈和力矩均按电机方向折算。 */
-static float Arm_SpeedBrake(Arm_t *arm, uint8_t joint)
-{
-    PIDStruct *pid = &arm->joint_ctrl[joint].speed_limit_pid;
-    const float vmax = arm->config.param.limit[joint].max_vel_dps;
-    const float omega = arm->observer.motor_omega_dps[joint];
-    if (!(vmax > 0.0f) || !(pid->output_max > 0.0f) || !isfinite(omega) || fabsf(omega) <= vmax)
-    {
-        PIDReset(pid);
-        return 0.0f;
-    }
-
-    const float error = (omega > 0.0f ? vmax : -vmax) - omega;
-    if (pid->cur_error * error < 0.0f)
-    {
-        PIDReset(pid); /* 相邻采样直接跨过整个速度区间时不继承反向积分 */
-    }
-    const float brake = PIDUpdate(pid, error);
-    /* 回落阶段的微分项可能反号，禁止制动环助推。 */
-    if (!isfinite(brake) || brake * omega > 0.0f)
-    {
-        PIDReset(pid);
-        return 0.0f;
-    }
-    return brake;
-}
-
-/* 纯力矩通道：速度环、前馈和超速制动合并限幅，不包含位置 PID。 */
+/* 纯力矩通道：速度环和前馈合并限幅，不包含位置 PID。 */
 static float Arm_LimitPureTorque(Arm_t *arm, uint8_t joint, float torque)
 {
-    torque += Arm_SpeedBrake(arm, joint);
     const float limit = arm->config.param.native_mit ? arm->config.param.mit_gain[joint].torque_max
                                                      : arm->config.param.gain[joint].torque_max;
 
@@ -1017,10 +989,6 @@ void Arm_JointControl(Arm_t *arm)
         float position_torque = 0.0f;
         const float observed_deg = arm->observer.motor_deg[i];
         const bool position_mode = motor->motorcmd.control_mode == MODE_POSITION;
-        if (position_mode)
-        {
-            PIDReset(&ctrl->speed_limit_pid);
-        }
 #if ARM_AUTO1_GRAVITY_ONLY
         if (arm->state == ARM_AUTO1)
         {
@@ -1195,7 +1163,6 @@ void Arm_SendZeroCommand(Arm_t *arm)
     for (uint8_t i = 0U; i < arm->config.param.joint_count; ++i)
     {
         arm->joint_ctrl[i].mit_active = false;
-        PIDReset(&arm->joint_ctrl[i].speed_limit_pid);
         Motor_t *motor = arm->config.motor.joint[i];
         if (motor->motorcmd.control_mode == MODE_POSITION)
         {
