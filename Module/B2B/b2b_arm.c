@@ -99,18 +99,10 @@ void B2B_ArmApply(B2BArmAdapter_t *adapter, Arm_t *arm, const B2BArmInput_t *inp
             }
         }
         if (next == ARM_SERVANT) {
-            float target[ARM_MAX_JOINTS];
+            /* 保留主板原始目标；ARM_SERVANT 在关节控制层逐轴钳位。 */
             for (uint8_t i = 0; i < Arm_JointCount(arm); ++i) {
-                target[i] = B2B_CdegToDeg(input->targets.joint_cdeg[i]);
-                const ArmJointLimit_t *limit = &arm->config.param.limit[i];
-                const float offset = arm->observer.joint_deg[i] - arm->observer.joint_abs_deg[i];
-                if (!isfinite(offset) || target[i] < offset + limit->min_deg ||
-                    target[i] > offset + limit->max_deg) {
-                    Protect(adapter, arm, input);
-                    return;
-                }
+                arm->servant_target_deg[i] = B2B_CdegToDeg(input->targets.joint_cdeg[i]);
             }
-            memcpy(arm->servant_target_deg, target, Arm_JointCount(arm) * sizeof(float));
         }
         memcpy(adapter->consumed, input->count, sizeof adapter->consumed);
         adapter->target_ms = input->last_ms[1];
