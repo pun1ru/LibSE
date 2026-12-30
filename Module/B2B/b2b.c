@@ -450,8 +450,9 @@ static void Enqueue(B2B_t *b2b, uint8_t base_idx, uint8_t slot,
                     const uint8_t data[B2B_FRAME_SIZE])
 {
     ++b2b->tx_count[base_idx][slot];
-    if (CANTransmit_Enqueue(b2b->config.can->can,
-                            (uint16_t)(s_base_id[base_idx] + slot), data) != pdPASS)
+    if (CANTransmit_EnqueueFD(b2b->config.can->can,
+                              (uint16_t)(s_base_id[base_idx] + slot), data,
+                              B2B_FRAME_SIZE, 1U) != pdPASS)
     {
         ++b2b->tx_drop[base_idx][slot];
     }

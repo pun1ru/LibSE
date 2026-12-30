@@ -17,7 +17,7 @@
 #include "pid.h"
 #include "traj_cartesian.h"
 #include "traj_joint.h"
-#define ARM_MAX_JOINTS    KIN_MAX_JOINTS    /* 7 */
+#define ARM_MAX_JOINTS    7    /* 7 */
 #define ARM_MIN_JOINTS    KIN_MIN_JOINTS    /* 6 */
 #define ARM_VECTOR_DIM    3U    /* 位置、欧拉角的分量数 */
 #define ARM_OMEGA_DIFF_CYCLES  10U
